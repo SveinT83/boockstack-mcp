@@ -1,5 +1,22 @@
 # BookStack MCP
 
+## Development and automatic main deployment
+
+The development checkout is `/var/Projects/MCP - BookStack` on devbox.
+`/var/Projects/mcp-bookstack` is a temporary compatibility symlink. Runtime is
+the existing `bookstack-mcp-direct-bookstack-1` container on mcp-services
+(VM 168), Compose project `bookstack-mcp-direct`, directory
+`/opt/mcp/bookstack-direct`.
+
+The separate [MCP deployment runner](https://github.com/SveinT83/mcp-deployment)
+polls this repository's `main`, builds the Dockerfile (including tests and runtime
+smoke), and changes only the existing service's image. Production configuration,
+stored keys and data stay on the VM. Deployment status is recorded in
+`/var/lib/mcp-deploy/bookstack-direct/release.json`. The runner uses an image
+override there; manual Compose commands must include `images.json` or they can
+restore the older image named in the base file. GitHub CI remains validation;
+the VM timer performs deployment. See the deployment runner for status and rollback.
+
 A standalone, per-user [Model Context Protocol](https://modelcontextprotocol.io/) server for BookStack. Connect an MCP client directly over HTTPS, authenticate people with Keycloak, and use each person's encrypted BookStack API token. BookStack enforces its existing content permissions on every request.
 
 **Status:** the reference pilot is deployed behind HTTPS, with a healthy non-root container and dedicated Keycloak web and ChatGPT clients. Personal web login and API-key storage have succeeded, and the operator has confirmed the direct ChatGPT plugin shows a connected personal OAuth account. The reference installation uses this **single direct plugin**, with first-time setup guidance supplied by the MCP server. An additional wrapper plugin is not required. An end-to-end document call and a second employee's access remain unverified. A connected OAuth account alone does not establish that a personal BookStack key has been registered. See the [plugin source and reference choice](plugin/README.md), [verification results](docs/verification.md), and [deployment checklist](docs/production-checklist.md).

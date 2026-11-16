@@ -4,3 +4,9 @@
 !tsconfig.json
 !src/
 !src/**
+!tests/
+!tests/**
+!scripts/
+!scripts/smoke-runtime.ts
+!.prettierrc.json
+!.prettierignore
