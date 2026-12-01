@@ -42,7 +42,9 @@ export function createServer(
   const server = new McpServer(
     { name: 'td-bookstack', version: '0.1.0' },
     {
-      instructions: `Start første BookStack-oppgave i samtalen med bookstack_connection_status. Ved connected=false, vis en klikkbar Kom i gang-lenke til ${setupUrl} og setupInstructions, og vent til brukeren har lagret sin egen nøkkel før dokumentoppgaven fortsetter. connected=true bekrefter bare lagring, ikke et nytt BookStack-kall. Bruk personens BookStack-rettigheter. ${contentNotice} API-nøkler skal bare legges inn på ${setupUrl}, aldri i chat eller verktøyargumenter.`,
+      instructions: principal.machine
+        ? 'Bruk BookStack-verktøyene med den tildelte maskinidentiteten. ' + contentNotice
+        : `Start første BookStack-oppgave i samtalen med bookstack_connection_status. Ved connected=false, vis en klikkbar Kom i gang-lenke til ${setupUrl} og setupInstructions, og vent til brukeren har lagret sin egen nøkkel før dokumentoppgaven fortsetter. connected=true bekrefter bare lagring, ikke et nytt BookStack-kall. Bruk personens BookStack-rettigheter. ${contentNotice} API-nøkler skal bare legges inn på ${setupUrl}, aldri i chat eller verktøyargumenter.`,
     },
   );
   function register<S extends z.ZodObject>(
@@ -66,9 +68,13 @@ export function createServer(
           openWorldHint: true,
         },
         _meta: {
-          securitySchemes: [
-            { type: 'oauth2', scopes: write ? [READ_SCOPE, WRITE_SCOPE] : [READ_SCOPE] },
-          ],
+          ...(principal.machine
+            ? {}
+            : {
+                securitySchemes: [
+                  { type: 'oauth2', scopes: write ? [READ_SCOPE, WRITE_SCOPE] : [READ_SCOPE] },
+                ],
+              }),
         },
       },
       async (args): Promise<CallToolResult> => {
@@ -117,9 +123,13 @@ export function createServer(
                   code: failure.code,
                   message: failure.message,
                   correlationId,
-                  setupUrl,
-                  ...(failure.code === 'BOOKSTACK_KEY_MISSING'
-                    ? { setupRequired: true, setupInstructions }
+                  ...(!principal.machine
+                    ? {
+                        setupUrl,
+                        ...(failure.code === 'BOOKSTACK_KEY_MISSING'
+                          ? { setupRequired: true, setupInstructions }
+                          : {}),
+                      }
                     : {}),
                 }),
               },
@@ -132,11 +142,14 @@ export function createServer(
   register(
     'bookstack_connection_status',
     'Kontroller min tilkobling',
-    `Start her ved første bruk. Vis om du har lagret en personlig nøkkel. Hvis nøkkelen mangler, vis Kom i gang-lenken ${setupUrl} og oppsettstrinnene. Returnerer aldri nøkkelen. Ingen BookStack-kall.`,
+    principal.machine
+      ? 'Sjekk om maskinidentiteten har en lagret BookStack API-nøkkel. Ingen BookStack-kall.'
+      : `Start her ved første bruk. Vis om du har lagret en personlig nøkkel. Hvis nøkkelen mangler, vis Kom i gang-lenken ${setupUrl} og oppsettstrinnene. Returnerer aldri nøkkelen. Ingen BookStack-kall.`,
     z.object({}).strict(),
     false,
     async () => {
       const status = store.status(principal);
+      if (principal.machine) return status;
       return {
         ...status,
         setupUrl,

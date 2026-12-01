@@ -36,4 +36,5 @@ This is the production target, not an instruction to start a pilot or implement 
 Keep statuses separate: required, implemented, configured, deployed and functionally verified. Do not turn this decision, a catalog listing or a past test into evidence of current authenticated production behavior. The architectural decision is settled; raise only concrete unsupported capabilities or unresolved system-specific authorization choices.
 
 ## Project adaptation
+
 Preserve issuer+subject-bound encrypted BookStack API credentials, content permissions, scope checks, correlation and no admin fallback. Add explicitly registered machine principal bindings to suitably scoped native BookStack accounts; browser personal-token setup remains for people, not mandatory per agent. The installed API cannot prove token owner via /api/system: never claim it does or grant user administration to compensate. Preserve SQLite/keyring recovery and write-conflict/unknown-outcome limitations. Human ChatGPT entry is ultimately LiteLLM; retain the current direct plugin until separately migrated. Read README.md and docs/production-checklist.md. Stable display name: BookStack – Production.

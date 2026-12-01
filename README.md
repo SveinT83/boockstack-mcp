@@ -69,6 +69,30 @@ Stored BookStack keys are bound to the exact validated `(issuer, subject)` pair.
 
 **Ordinary OIDC login is not sufficient for ChatGPT MCP authorization.** Keycloak must also satisfy MCP client registration, discovery, resource binding, PKCE, scopes, and refresh requirements. Its current documentation labels resource indicators and CIMD experimental. Review the installed Keycloak version and the [concrete deployment checklist](docs/production-checklist.md) before changing a shared identity service. This repository does not assume these features are already enabled.
 
+## Direct access for agent services
+
+Enable the dedicated `/mcp/machine` endpoint only by configuring
+`machineGrantsFile` to an absolute path readable by the service on its private
+mount. Use mode `0600` or `0400` and replace the file atomically. Its JSON array
+contains one entry per allowed secret, with a stable machine `subject`,
+`tokenSha256`, UTC ISO `expiresAt` and an explicit `allowWrite` where needed.
+A missing or invalid grant file rejects machine calls. Removing an entry
+stops new calls immediately. Replace expired grants and consider the outcome
+of in-flight writes before retrying.
+
+Issue each client a distinct token consisting of `bs_agent_` followed by
+32 cryptographically random bytes encoded as base64url, without padding.
+Put only its SHA-256 hash in the grants file. The MCP client sends the token
+as `Authorization: Bearer <token>`; store it in the client's secret store.
+Associate the exact subject with its own non-admin BookStack API token using
+the deployed container's `node dist/set-machine-credential.js <subject>`.
+Supply `{"tokenId":"…","tokenSecret":"…"}` through protected standard input.
+The command validates the native token and writes it to the same encrypted
+credential store used by the application. Never provide credentials as
+command-line arguments or commit them. BookStack applies the account's
+native content restrictions. The machine endpoint uses the same tools,
+origin checks and rate limiter as the existing personal OAuth endpoint.
+
 ## Personal BookStack tokens
 
 For the reference installation, start at [Set up your personal BookStack connection](https://bookstack-mcp.tronderdata.no/setup). Sign in with the same work account used for the ChatGPT connection, create a personal token in BookStack, and select **Test og lagre nøkkel** in the setup form. Return to ChatGPT to check connection status and try a permitted document search. Each employee completes this once for their own account. The MCP tools supply this guidance when a key is missing, without collecting credentials in chat.

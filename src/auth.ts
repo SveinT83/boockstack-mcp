@@ -8,6 +8,7 @@ export interface Principal {
   subject: string;
   scopes: string[];
   expiresAt: number;
+  machine?: true;
 }
 export interface LoginAttempt {
   state: string;
