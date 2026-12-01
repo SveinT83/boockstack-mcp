@@ -39,7 +39,7 @@ export class Store {
       id TEXT PRIMARY KEY, encrypted TEXT NOT NULL, expires INTEGER NOT NULL
     );`);
   }
-  save(p: Principal, credentials: Credentials, version: string): void {
+  save(p: Pick<Principal, 'issuer' | 'subject'>, credentials: Credentials, version: string): void {
     const key = identityKey(p);
     const encrypted = this.vault.seal(credentials, `bookstack:${key}`);
     this.db
@@ -55,7 +55,9 @@ export class Store {
     if (!row)
       throw new AppError(
         'BOOKSTACK_KEY_MISSING',
-        'Du mangler personlig BookStack API-nøkkel. Åpne oppsettsiden og logg inn.',
+        p.machine
+          ? 'Kontakt forvalteren for å koble maskinidentiteten til en BookStack API-nøkkel.'
+          : 'Du mangler personlig BookStack API-nøkkel. Åpne oppsettsiden og logg inn.',
         409,
       );
     return this.vault.open<Credentials>(row.encrypted, `bookstack:${key}`);

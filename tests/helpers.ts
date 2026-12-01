@@ -54,6 +54,7 @@ export async function token(
 }
 export function fixture(
   fetcher: typeof fetch = async () => Response.json({ version: 'v26.09.2' }),
+  fixtureConfig = config,
 ) {
   const store = new Store(':memory:', new Vault(keyring));
   const records: Record<string, unknown>[] = [];
@@ -70,7 +71,7 @@ export function fixture(
     },
   };
   const bookstack = new BookStack(config, fetcher);
-  const service = createApp(config, store, idp, bookstack, (r) => records.push(r));
+  const service = createApp(fixtureConfig, store, idp, bookstack, (r) => records.push(r));
   const http = () => request(service.app);
   const host = new URL(config.publicOrigin).host;
   const mcp = async (method: string, params: unknown = {}, accessToken?: string) => {

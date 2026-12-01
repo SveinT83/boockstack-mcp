@@ -12,8 +12,11 @@ import { Store, hash } from './store.js';
 import { BookStack, credentialsSchema } from './bookstack.js';
 import { AppError, Log, logJson, publicError } from './errors.js';
 import { createServer, WRITE_TOOLS } from './tools.js';
+import { MACHINE_PATH, verifyMachine } from './machine.js';
 import { escapeHtml as esc, page, stylesheet } from './html.js';
 
+const isMachinePath = (path: string): boolean =>
+  path.toLowerCase().replace(/\/$/, '') === MACHINE_PATH;
 const random = (): string => randomBytes(32).toString('base64url');
 function same(a: unknown, b: string): boolean {
   if (typeof a !== 'string') return false;
@@ -283,7 +286,7 @@ export function createApp(
       }),
   });
   app.all(
-    '/mcp',
+    config.machineGrantsFile ? ['/mcp', MACHINE_PATH] : '/mcp',
     mcpLimit,
     async (req, res, next) => {
       const origin = req.headers.origin;
@@ -303,7 +306,10 @@ export function createApp(
           'Innlogging til MCP mangler eller er ugyldig. Koble til på nytt.',
           401,
         );
-      res.locals.principal = await idp.verify(authorization.slice(7));
+      const token = authorization.slice(7);
+      res.locals.principal = isMachinePath(req.path)
+        ? verifyMachine(config, token)
+        : await idp.verify(token);
       next();
     },
     express.json({ limit: 600_000 }),
@@ -323,7 +329,7 @@ export function createApp(
       Object.assign(req, {
         auth: {
           token: 'validated',
-          clientId: 'keycloak',
+          clientId: principal.machine ? principal.subject : 'keycloak',
           scopes: principal.scopes,
           expiresAt: principal.expiresAt,
           extra: { principal, correlationId: res.locals.correlationId },
@@ -360,6 +366,9 @@ export function createApp(
         'WWW-Authenticate',
         `Bearer resource_metadata="${config.publicOrigin}/.well-known/oauth-protected-resource/mcp", scope="${scopes}", error="${failure.status === 403 ? 'insufficient_scope' : 'invalid_token'}"`,
       );
+    }
+    if (isMachinePath(req.path) && failure.status === 401) {
+      res.set('WWW-Authenticate', 'Bearer');
     }
     if (req.path.startsWith('/setup') || req.path.startsWith('/auth')) {
       res
