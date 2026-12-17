@@ -64,6 +64,10 @@ export class TokenVerifier {
         const roles = access?.['bookstack-mcp-api']?.roles;
         if (
           payload.azp !== gateway ||
+          !scopes.includes('openid') ||
+          scopes.some((s) => !['openid', 'basic', 'acr', READ_SCOPE, WRITE_SCOPE].includes(s)) ||
+          (Array.isArray(payload.aud) &&
+            payload.aud.some((aud) => aud !== resource(this.config))) ||
           (payload.client_id !== undefined && payload.client_id !== gateway) ||
           !Array.isArray(roles) ||
           !roles.includes('litellm-read') ||
