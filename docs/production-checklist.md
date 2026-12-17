@@ -62,3 +62,15 @@ Do this only in the next phase; no plugin has been created by this delivery.
 - [ ] Exercise missing/expired OAuth, missing/revoked API keys, denied content, and a safe network-failure scenario. Locate each correlation ID in application logs.
 - [ ] Verify disconnect, local key deletion, and BookStack token revocation independently. Record which access persists until JWT expiry.
 - [ ] Document the exact versions, public origin, verification evidence, owner, and remaining limitations before declaring the integration production-ready.
+
+## Personal LiteLLM route
+
+Before enabling litellm-internal-mcp deploy the verifier with the client-role
+checks. Require Keycloak azp, a personal subject, and the exact MCP URL in aud.
+Use a dedicated optional client scope with an audience mapper and a restricted
+client-role mapper. Start with openid and bookstack:read and assign litellm-read
+on bookstack-mcp-api only to approved readers. A request for bookstack:write also
+requires litellm-write. Native user permissions still apply. Verify that an
+unassigned user, another audience and read-only users requesting write fail.
+Keep the web, direct and machine paths independent. Disable gateway issuance
+before rolling back the verifier and wait for outstanding access tokens to expire.

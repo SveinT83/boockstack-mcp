@@ -105,3 +105,25 @@ test('unauthenticated GET and DELETE MCP session operations are also rejected', 
     await f.close();
   }
 });
+
+test('shared LiteLLM client needs service-specific roles in addition to scopes', async () => {
+  const azp = 'litellm-internal-mcp';
+  const scope = 'openid bookstack:read bookstack:write';
+  const grants = (...roles: string[]) => ({ 'bookstack-mcp-api': { roles } });
+  const read = { azp, resource_access: grants('litellm-read') };
+  for (const claims of [
+    { azp },
+    { azp, resource_access: { other: { roles: ['litellm-read'] } } },
+    { ...read, client_id: 'different' },
+    { ...read, azp: undefined, client_id: azp },
+    { ...read, aud: 'unrelated' },
+    { ...read, scope: 'openid' },
+    { ...read, scope },
+    { azp, scope, resource_access: grants('litellm-write') },
+  ]) {
+    await assert.rejects(() => signed(claims).then((t) => verifier.verify(t)));
+  }
+  assert.deepEqual((await verifier.verify(await signed(read))).scopes, ['bookstack:read']);
+  const write = { azp, scope, resource_access: grants('litellm-read', 'litellm-write') };
+  assert.ok((await verifier.verify(await signed(write))).scopes.includes('bookstack:write'));
+});

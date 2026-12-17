@@ -1,6 +1,13 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import * as oidc from 'openid-client';
-import { Config, READ_SCOPE, assertSafeUrl, readPrivateFile, resource } from './config.js';
+import {
+  Config,
+  READ_SCOPE,
+  WRITE_SCOPE,
+  assertSafeUrl,
+  readPrivateFile,
+  resource,
+} from './config.js';
 import { AppError } from './errors.js';
 
 export interface Principal {
@@ -50,6 +57,20 @@ export class TokenVerifier {
           'Innloggingen mangler nødvendig BookStack-scope.',
           403,
         );
+      // The shared OAuth client never grants BookStack access on its own.
+      const gateway = 'litellm-internal-mcp';
+      if (payload.azp === gateway || payload.client_id === gateway) {
+        const access = payload.resource_access as Record<string, { roles?: unknown }> | undefined;
+        const roles = access?.['bookstack-mcp-api']?.roles;
+        if (
+          payload.azp !== gateway ||
+          (payload.client_id !== undefined && payload.client_id !== gateway) ||
+          !Array.isArray(roles) ||
+          !roles.includes('litellm-read') ||
+          (scopes.includes(WRITE_SCOPE) && !roles.includes('litellm-write'))
+        )
+          throw new AppError('MCP_SCOPE_REQUIRED', 'Mangler BookStack-rolle for LiteLLM.', 403);
+      }
       return { issuer: payload.iss!, subject: payload.sub, scopes, expiresAt: payload.exp! };
     } catch (error) {
       if (error instanceof AppError) throw error;
