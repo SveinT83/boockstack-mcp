@@ -15,8 +15,10 @@ export type Profile = {
   revision: number;
   targets: Scope[];
   ceiling?: Scope[];
-  // Only human token registration can authorize a native read ceiling.
+  // Only human token registration can authorize access based on native permissions alone.
   nativeRead?: boolean;
+  nativeWrite?: boolean;
+  expiresOn?: string;
   enabled: boolean;
   members: string[];
 };
@@ -44,6 +46,15 @@ export function seedProfiles(store: Store) {
     .prepare('INSERT OR IGNORE INTO machine_access VALUES (?,?)')
     .run(key(reader.id), JSON.stringify(reader));
 }
+const osloDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Oslo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+export function expiredOn(date?: string) {
+  return !!date && date <= osloDate.format(new Date());
+}
 export function catalog(config: Config, store: Store) {
   const rows = store.db
     .prepare("SELECT data FROM machine_access WHERE subject GLOB '@profile/*' ORDER BY subject")
@@ -51,14 +62,19 @@ export function catalog(config: Config, store: Store) {
   return rows.map((row) => {
     const p: Profile = JSON.parse(row.data);
     const connection = store.status(profileIdentity(config, p.id));
+    const expired = expiredOn(p.expiresOn);
     return {
       ...p,
       connection,
+      expired,
       active:
+        !expired &&
         p.enabled &&
         connection.connected &&
-        (p.nativeRead === true
-          ? p.mode === 'reader' && p.ceiling?.length === 0
+        (p.nativeRead || p.nativeWrite
+          ? (p.mode === 'reader'
+              ? p.nativeRead === true && !p.nativeWrite
+              : p.nativeWrite === true && !p.nativeRead) && p.ceiling?.length === 0
           : !!p.targets.length && within(p.targets, p.ceiling ?? [])),
     };
   });
@@ -85,6 +101,8 @@ export function saveProfile(store: Store, item: Profile) {
     enabled,
     ceiling,
     nativeRead,
+    nativeWrite,
+    expiresOn,
     account,
     accountId,
     members,
@@ -95,7 +113,9 @@ export function saveProfile(store: Store, item: Profile) {
       ([...targets, ...(ceiling ?? [])].some((t) => t.page) ||
         members.length > 1 ||
         members.some((s) => s !== owner))) ||
-    (nativeRead ? mode !== 'reader' || ceiling?.length !== 0 : ceiling && !within(targets, ceiling))
+    (nativeRead && mode !== 'reader') ||
+    (nativeWrite && mode !== 'writer') ||
+    (nativeRead || nativeWrite ? ceiling?.length !== 0 : ceiling && !within(targets, ceiling))
   )
     throw new AppError(
       'PROFILE_LIMIT',
@@ -111,6 +131,8 @@ export function saveProfile(store: Store, item: Profile) {
     enabled,
     ceiling,
     nativeRead,
+    nativeWrite,
+    expiresOn,
     account,
     accountId,
     members,
@@ -127,7 +149,14 @@ export function saveProfile(store: Store, item: Profile) {
   if (!changed.changes) throw stale();
 }
 
-export type Route = { id: string; access: Access; mode: Profile['mode']; active: boolean };
+export type Route = {
+  id: string;
+  label: string;
+  expiresOn?: string;
+  access: Access;
+  mode: Profile['mode'];
+  active: boolean;
+};
 export function routes(profiles: Catalog, subject: string): Route[] {
   return profiles
     .filter(
@@ -137,11 +166,16 @@ export function routes(profiles: Catalog, subject: string): Route[] {
     )
     .map((p) => ({
       id: p.id,
+      label: p.label,
+      expiresOn: p.expiresOn,
       mode: p.mode,
       active: p.active,
       access: {
         ...(p.active && p.nativeRead && p.mode === 'reader' && !p.targets.length
           ? { nativeRead: true }
+          : {}),
+        ...(p.active && p.nativeWrite && p.mode === 'writer' && !p.targets.length
+          ? { nativeRead: true, nativeWrite: true }
           : {}),
         read: p.active ? p.targets : [],
         write: p.active && p.mode === 'writer' ? p.targets : [],
@@ -151,13 +185,18 @@ export function routes(profiles: Catalog, subject: string): Route[] {
 export function combined(active: Route[]): Access {
   return {
     ...(active.some((p) => p.access.nativeRead) ? { nativeRead: true } : {}),
+    ...(active.some((p) => p.access.nativeWrite) ? { nativeWrite: true } : {}),
     read: active.flatMap((p) => p.access.read),
     write: active.flatMap((p) => p.access.write),
   };
 }
 
-export type Intent = 'assign' | 'register' | 'rotate' | 'remove';
+export function registryRevision(profiles: Catalog) {
+  return hash(JSON.stringify(profiles.map((p) => [p.id, p.revision])));
+}
+export type Intent = 'machine' | 'assign' | 'register' | 'rotate' | 'remove';
 export interface Preview {
+  registryRevision?: string;
   profile: string;
   revision: number;
   intent: Intent;
@@ -171,12 +210,14 @@ export interface Preview {
 export function preview(
   store: Store,
   actor: Principal,
-  p: Profile,
+  p: Pick<Profile, 'id' | 'revision' | 'members'>,
   intent: Intent,
   members: string[],
+  registryRevision?: string,
 ): Preview {
   const delta = {
     profile: p.id,
+    registryRevision,
     revision: p.revision,
     intent,
     members,

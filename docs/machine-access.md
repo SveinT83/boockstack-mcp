@@ -92,34 +92,26 @@ or create a new profile. All profiles start with zero assignments. Existing
 dedicated credentials, including managers, stay in their original namespace.
 They cannot be selected for automatic migration.
 
-1. Set the profile name, mode and target books or chapters. Use `20/45` for
-   chapter 45 of book 20. For shared reading, open **Felles håndbøker**
-   (agent-leser) and leave the book and chapter field blank if the dedicated
-   account already has exactly the desired read permissions.
-2. Create one restricted BookStack account and one native token for shared
-   reading. Create a separate account and token for each writing agent. Give
-   each account Access System API. Grant only the selected content rights.
-   Writers may read and create or update pages in their assigned areas.
-   Exclude global Viewer, moves, deletion, administration and permission changes.
-3. Choose **Registrer eksisterende token**. Check the account name, numeric
-   BookStack user ID, rights and expiry manually. Supply the approved maximum
-   scope, token ID and secret in the secure form. For a reader you can
-   instead select **Bruk lesekontoens rettigheter i BookStack** and leave
-   the ceiling blank. This requires explicit confirmation on every registration
-   or rotation. With this approval, empty targets follow the account's current
-   BookStack read permissions, including future changes. Explicit targets
-   narrow that access. Clearing them restores the approved native read scope.
-   Without this approval, empty targets deny access. Writers always require
-   explicit scope. The API test verifies version
-   and access only. Account metadata is an administrator attestation. The same
-   native user ID cannot be registered on two profiles. The token is encrypted
-   once and never returned. Only a human administrator can submit credentials.
-4. Check each intended worker and preview the complete change before saving.
-   A writer profile is locked to its first worker even if unchecked. A reader
-   profile can serve multiple workers. Removing a check takes effect on the
-   next call. Suspending a profile blocks access for every member. Rotating or
-   removing a token requires a preview showing all affected workers. Revoke
-   the obsolete token separately in BookStack.
+1. Choose **Registrer ny nøkkel**. Enter a friendly name, choose read only
+   or read and write, and supply the existing BookStack token. Check its
+   account name, numeric user ID and privileges in BookStack. The API check
+   verifies version and token validity only. Registration assigns no workers.
+2. Grant Access System API on a dedicated account. Readers may share a key.
+   Each writer requires a unique native account. Limit content rights to the
+   approved area. Exclude global Viewer, moving, deleting, administration and
+   permission changes. MCP writing only creates or updates pages.
+3. Optionally enter book or chapter IDs such as 12 or 20/45. Leaving this
+   field blank requires explicit administrator approval to follow the native
+   account's current and future permissions for the selected mode. Clearing
+   filters later restores this approved access. Without native approval, empty
+   targets deny access and explicit filters must stay within the approved range.
+   Enter the optional expiry date manually. New requests stop at 00:00 Europe/Oslo
+   on that date. BookStack may reject a token earlier.
+4. Review the machine checkboxes under each key or open **Maskinbrukere** and
+   select keys under one worker. Review the proposed additions and removals and
+   confirm. Both views update the same membership records. A writer key remains
+   locked to the first worker even when unassigned. Rotation and removal
+   require a preview. Revoke obsolete tokens separately in BookStack.
 5. Each worker uses its own LiteLLM identity. Check bookstack_connection_status
    for available profile IDs. If multiple keys match an operation, supply the
    profile ID as `profile` to search, browse, read, create or update. The
@@ -137,8 +129,9 @@ use fictitious subjects and revisions. Refresh the list before each change.
 
 - `{"action":"profile","profile":"agent-writer-one","mode":"writer","label":"Writer One","revision":0,"targets":[{"book":20,"chapter":45}]}` creates a profile. Use mode reader for a shared key. Updates use the current revision. Mode and approved ceiling cannot be changed here.
 - `{"action":"key_preview","intent":"assign","profile":"agent-leser","revision":3,"members":["worker-one","worker-two"]}` previews replacement of the entire selection. Check added, removed, affected and final members. An empty array unassigns everyone.
+- `machine_keys_preview` accepts subject, revision and registryRevision from the listed worker and keys containing the entire desired set of profile IDs. An empty array clears all registry assignments for that worker. The confirmation saves all changes in one transaction.
 - `key_apply` takes only the confirmation reference from preview. It expires after ten minutes, belongs to the initiating actor, and commits once against the same revision. Stale changes fail atomically.
-- Human administrators use key_preview with intent register, rotate or remove and no members. Removal uses key_apply. Registration and rotation use the protected form or personal HTTPS API only. POST action key_save with confirmation, account, numeric accountId, ceiling, dedicated set to true and credential containing tokenId and tokenSecret. For reader profiles only, the human administrator may set nativeRead to true with an empty ceiling. Never send credential values through MCP, logs, chat or shell arguments.
+- Human administrators use key_preview with intent register, rotate or remove and no members. Removal uses key_apply. Registration and rotation use the protected form or personal HTTPS API only. POST action key_save with confirmation, account, numeric accountId, ceiling, dedicated set to true and credential containing tokenId and tokenSecret. For a new key, replace confirmation with create containing label and mode. Supply optional expiresOn as YYYY-MM-DD. A human administrator may set nativeRead for a reader or nativeWrite for a writer with an empty ceiling. The profile action accepts expiresOn for human administrators, with null to remove this local cutoff. Never send credential values through MCP, logs, chat or shell arguments.
 
 ## Dedicated accounts and earlier bindings
 

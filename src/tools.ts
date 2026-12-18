@@ -216,7 +216,9 @@ export function createServer(
       const status = principal.routes
         ? {
             connected: principal.routes.some((r) => r.active),
-            profiles: principal.routes.map(({ id, active, mode, access }) => ({
+            profiles: principal.routes.map(({ id, label, expiresOn, active, mode, access }) => ({
+              label,
+              expiresOn,
               id,
               active,
               mode,
@@ -370,7 +372,7 @@ export function createServer(
     register(
       'bookstack_machine_manage',
       'Forvalt maskintildelinger',
-      'Bruk revision fra maskinlisten. profile oppretter (revision 0, profile agent-..., label, mode reader eller writer) eller endrer navn, targets og enabled. key_preview med profile, revision, intent assign og members (hele ønsket liste av maskin-subject) viser endringer. key_apply med confirmation lagrer dem samlet. Skrivenøkler er personlige per maskin. Registrering og rotasjon av BookStack-token gjøres av menneskelig administrator i konsollen. rotate bruker ny LiteLLM keyHash, revoke stopper maskinen, bind med ny keyHash gjenåpner den. Aldri send rå nøkler.',
+      'Bruk revision fra maskinlisten. profile oppretter (revision 0, profile agent-..., label, mode reader eller writer) eller endrer navn, targets og enabled. key_preview med profile, revision, intent assign og members (hele ønsket liste av maskin-subject) viser endringer. machine_keys_preview med subject, revision, registryRevision og keys viser endring fra maskinen. key_apply med confirmation lagrer samlet. Skrivenøkler er personlige per maskin. Registrering og rotasjon av BookStack-token gjøres av menneskelig administrator i konsollen. rotate bruker ny LiteLLM keyHash, revoke stopper maskinen, bind med ny keyHash gjenåpner den. Aldri send rå nøkler.',
       commandSchema,
       true,
       (cmd) => manage(config, store, api, principal, cmd, log, correlationId),

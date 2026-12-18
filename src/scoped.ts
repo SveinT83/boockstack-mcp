@@ -8,9 +8,9 @@ const row = (v: unknown): Row =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {};
 const denied = () => new AppError('DOCUMENT_DENIED', 'Dokumentet er utenfor tildelt område.', 403);
 const valid = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
-function allowed(scopes: Scope[], kind: Entity, item: Row, nativeRead = false) {
+function allowed(scopes: Scope[], kind: Entity, item: Row, nativeAllowed = false) {
   if (kind === 'shelves' || !valid(item.id)) return false;
-  if (nativeRead) return true;
+  if (nativeAllowed) return true;
   const book = kind === 'books' ? item.id : item.book_id;
   return scopes.some(
     (s) =>
@@ -42,12 +42,12 @@ export class ScopedBooks {
     kind: Entity,
     id: number,
     scopes: Scope[],
-    nativeRead = false,
+    nativeAllowed = false,
   ) {
-    if (kind === 'shelves' || (kind === 'books' && !allowed(scopes, kind, { id }, nativeRead)))
+    if (kind === 'shelves' || (kind === 'books' && !allowed(scopes, kind, { id }, nativeAllowed)))
       throw denied();
     const item = row(await this.api.read(c, kind, id));
-    if (item.id !== id || !allowed(scopes, kind, item, nativeRead)) throw denied();
+    if (item.id !== id || !allowed(scopes, kind, item, nativeAllowed)) throw denied();
     return item;
   }
   async read(c: Credentials, kind: Entity, id: number) {
@@ -112,21 +112,22 @@ export class ScopedBooks {
       chapter ? 'chapters' : 'books',
       Number(chapter ?? body.book_id),
       this.access.write,
+      this.access.nativeWrite,
     );
     const result = row(await this.api.create(c, kind, body));
     if (
       result.book_id !== (chapter ? parent.book_id : parent.id) ||
       (chapter && result.chapter_id !== chapter) ||
-      !allowed(this.access.write, kind, result)
+      !allowed(this.access.write, kind, result, this.access.nativeWrite)
     )
       throw new AppError('WRITE_UNKNOWN', 'Kontroller opprettelsen før nytt forsøk.', 502);
     return summary(result);
   }
   async update(c: Credentials, kind: Exclude<Entity, 'shelves'>, id: number, body: Row) {
     if (kind !== 'pages') throw denied();
-    await this.check(c, kind, id, this.access.write);
+    await this.check(c, kind, id, this.access.write, this.access.nativeWrite);
     const result = row(await this.api.update(c, kind, id, body));
-    if (result.id !== id || !allowed(this.access.write, kind, result))
+    if (result.id !== id || !allowed(this.access.write, kind, result, this.access.nativeWrite))
       throw new AppError('WRITE_UNKNOWN', 'Kontroller oppdateringen før nytt forsøk.', 502);
     return summary(result);
   }

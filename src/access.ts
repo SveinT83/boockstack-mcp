@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   catalog,
   combined,
@@ -9,6 +10,8 @@ import {
   routes,
   saveProfile,
   seedProfiles,
+  registryRevision,
+  type Profile,
 } from './profiles.js';
 import { importSPKI, jwtVerify } from 'jose';
 import { z } from 'zod';
@@ -31,7 +34,7 @@ export const scope = z
   .strict()
   .refine((s) => !(s.chapter && s.page));
 export type Scope = z.infer<typeof scope>;
-export type Access = { read: Scope[]; write: Scope[]; nativeRead?: boolean };
+export type Access = { read: Scope[]; write: Scope[]; nativeRead?: boolean; nativeWrite?: boolean };
 const scopes = z.array(scope).max(250);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const agent = z
@@ -227,7 +230,9 @@ export async function authenticateMachine(
     access,
     expiresAt: Math.min(expiresAt, Date.parse(a.expiresAt) / 1000),
     scopes:
-      access.write.length || (!legacy && a.manager) ? [READ_SCOPE, WRITE_SCOPE] : [READ_SCOPE],
+      access.nativeWrite || access.write.length || (!legacy && a.manager)
+        ? [READ_SCOPE, WRITE_SCOPE]
+        : [READ_SCOPE],
   };
 }
 
@@ -353,9 +358,13 @@ export const commandSchema = z
       'refresh',
       'profile',
       'key_preview',
+      'machine_keys_preview',
       'key_apply',
     ]),
     profile: profileId.optional(),
+    expiresOn: z.iso.date().nullable().optional(),
+    keys: z.array(profileId).max(500).optional(),
+    registryRevision: digest.optional(),
     label: z.string().trim().min(1).max(100).optional(),
     enabled: z.boolean().optional(),
     mode: z.enum(['reader', 'writer']).optional(),
@@ -403,6 +412,7 @@ export async function manage(
         (!delegate || delegate.targets.includes(a.subject)),
     );
     const profiles = catalog(config, store);
+    const catalogRevision = registryRevision(profiles);
     function describe(a: Agent) {
       const s = state(store, a.subject) ?? inherited(config, a) ?? defaultBinding(a);
       const selected = s?.registry ? (eligible(a) ? routes(profiles, a.subject) : []) : undefined;
@@ -431,8 +441,11 @@ export async function manage(
         revision: s?.revision ?? 0,
         active,
         expiresAt: a.expiresAt,
-        role: selected?.some((r) => r.access.write.length) ? 'writer' : (s?.area ?? 'reader'),
+        role: selected?.some((r) => r.access.nativeWrite || r.access.write.length)
+          ? 'writer'
+          : (s?.area ?? 'reader'),
         profiles: selected?.map((r) => r.id),
+        registryRevision: selected && provision ? catalogRevision : undefined,
         activeProfiles: active ? selected?.filter((r) => r.active).map((r) => r.id) : [],
         profileEligible:
           eligible(a) &&
@@ -488,9 +501,62 @@ export async function manage(
         );
       for (const subject of members) {
         const a = visible.find((a) => a.subject === subject);
-        if (!a || (!describe(a).profileEligible && !item.members.includes(subject))) throw denied();
+        if (
+          !a ||
+          ((!describe(a).profileEligible || item.expired) && !item.members.includes(subject))
+        )
+          throw denied();
       }
     }
+    function selectKeys(
+      subject: string | undefined,
+      revision: number | undefined,
+      keys: string[],
+      stamp?: string,
+    ) {
+      const a = visible.find((v) => v.subject === subject);
+      if (!provision || !a || !eligible(a) || new Set(keys).size !== keys.length) throw denied();
+      const current = describe(a);
+      if (!current.profiles) throw denied();
+      if (revision !== current.revision || stamp !== catalogRevision) throw stale();
+      for (const id of keys) {
+        const item = profiles.find((p) => p.id === id);
+        if (!item?.connection.connected) throw denied();
+        if (!current.profiles.includes(id)) {
+          if (!current.profileEligible || item.expired) throw denied();
+          validateMembers(item, [...item.members, a.subject]);
+        }
+      }
+      return { id: a.subject, revision: current.revision, members: current.profiles };
+    }
+    if (cmd.action === 'machine_keys_preview') {
+      if (
+        !cmd.keys ||
+        cmd.profile ||
+        cmd.members ||
+        cmd.intent ||
+        cmd.confirmation ||
+        cmd.label ||
+        cmd.mode ||
+        cmd.area ||
+        cmd.targets ||
+        cmd.read ||
+        cmd.keyHash ||
+        cmd.expiresOn !== undefined ||
+        cmd.enabled !== undefined
+      )
+        throw denied();
+      const current = selectKeys(cmd.subject, cmd.revision, cmd.keys, cmd.registryRevision);
+      const plan = preview(store, actor, current, 'machine', cmd.keys, catalogRevision);
+      log({ ...audit, result: 'ok', added: plan.added, removed: plan.removed });
+      return { ...metadata(''), profiles, preview: plan };
+    }
+    if (
+      cmd.keys ||
+      cmd.registryRevision ||
+      (cmd.expiresOn !== undefined && (cmd.action !== 'profile' || !!delegate))
+    )
+      throw denied();
     if (cmd.action === 'key_preview' || cmd.action === 'key_apply') {
       if (
         !provision ||
@@ -540,6 +606,29 @@ export async function manage(
       const plan = store.db
         .transaction(() => {
           const plan = consume(store, actor, cmd.confirmation!);
+          if (plan.intent === 'machine') {
+            if (registryRevision(catalog(config, store)) !== plan.registryRevision) throw stale();
+            const current = selectKeys(
+              plan.profile,
+              plan.revision,
+              plan.members,
+              plan.registryRevision,
+            );
+            for (const item of profiles) {
+              const had = current.members.includes(item.id),
+                want = plan.members.includes(item.id);
+              if (had === want) continue;
+              const members = want
+                ? [...item.members, current.id]
+                : item.members.filter((v) => v !== current.id);
+              saveProfile(store, {
+                ...item,
+                members,
+                owner: item.mode === 'writer' ? (item.owner ?? members[0]) : undefined,
+              });
+            }
+            return plan;
+          }
           const item = profiles.find((v) => v.id === plan.profile);
           if (!item || item.revision !== plan.revision) throw stale();
           if (plan.intent === 'assign') {
@@ -557,6 +646,8 @@ export async function manage(
               enabled: false,
               ceiling: undefined,
               nativeRead: false,
+              nativeWrite: false,
+              expiresOn: undefined,
             });
           } else throw denied();
           return plan;
@@ -564,13 +655,24 @@ export async function manage(
         .immediate();
       log({
         ...audit,
-        profile: plan.profile,
+        profile: plan.intent === 'machine' ? undefined : plan.profile,
+        agent: plan.intent === 'machine' ? plan.profile : undefined,
         intent: plan.intent,
         result: 'ok',
         added: plan.added,
         removed: plan.removed,
       });
+      if (plan.intent === 'machine') return manageListAfterAssignment(plan.profile);
       return metadata(plan.profile);
+    }
+    function manageListAfterAssignment(subject: string) {
+      const updated = catalog(config, store);
+      return {
+        ...metadata(''),
+        subject,
+        registryRevision: registryRevision(updated),
+        profiles: updated.filter((p) => p.members.includes(subject)),
+      };
     }
     if (cmd.members || cmd.intent || cmd.confirmation) throw denied();
     if (cmd.action === 'profile') {
@@ -595,6 +697,7 @@ export async function manage(
         label: cmd.label ?? old!.label,
         targets: cmd.targets ?? old?.targets ?? [],
         enabled: cmd.enabled ?? old?.enabled ?? true,
+        expiresOn: cmd.expiresOn === undefined ? old?.expiresOn : (cmd.expiresOn ?? undefined),
         members: old?.members ?? [],
       };
       saveProfile(store, item);
@@ -855,7 +958,13 @@ export async function stageProfile(
   if (actor.machine || authority(config, store, actor).delegate) throw denied();
   const parsed = z
     .object({
-      confirmation: z.uuid(),
+      confirmation: z.uuid().optional(),
+      create: z
+        .object({ label: z.string().trim().min(1).max(100), mode: z.enum(['reader', 'writer']) })
+        .strict()
+        .optional(),
+      expiresOn: z.iso.date().optional(),
+      nativeWrite: z.boolean().default(false),
       account: z.string().trim().min(1).max(100),
       accountId: id,
       dedicated: z.literal(true),
@@ -864,27 +973,56 @@ export async function stageProfile(
       credential: credentialsSchema,
     })
     .strict()
+    .refine((v) => !!v.confirmation !== !!v.create)
     .safeParse(input);
   if (!parsed.success)
     throw new AppError('INVALID_PROFILE', 'Kontroller konto, godkjent ramme og token.', 400);
-  const { confirmation, account, accountId, ceiling, nativeRead, credential } = parsed.data;
-  const plan = inspectPreview(store, actor, confirmation);
+  const {
+    confirmation,
+    create,
+    account,
+    accountId,
+    ceiling,
+    nativeRead,
+    nativeWrite,
+    expiresOn,
+    credential,
+  } = parsed.data;
+  // New keys start with no members. Rotation and existing profiles require a reviewed plan.
+  const draft: Profile | undefined = create
+    ? {
+        ...create,
+        id: 'agent-' + randomUUID(),
+        revision: 0,
+        targets: ceiling,
+        enabled: true,
+        members: [],
+      }
+    : undefined;
+  const plan = confirmation
+    ? inspectPreview(store, actor, confirmation)
+    : { intent: 'register', profile: draft!.id, revision: 0, affected: [] };
   if (plan.intent !== 'register' && plan.intent !== 'rotate') throw denied();
-  const profile = catalog(config, store).find((p) => p.id === plan.profile);
+  const profile = draft ?? catalog(config, store).find((p) => p.id === plan.profile);
   if (!profile || profile.revision !== plan.revision) throw stale();
-  if (nativeRead ? profile.mode !== 'reader' || ceiling.length > 0 : !ceiling.length)
+  if (
+    (nativeRead && profile.mode !== 'reader') ||
+    (nativeWrite && profile.mode !== 'writer') ||
+    (nativeRead || nativeWrite ? ceiling.length > 0 : !ceiling.length)
+  )
     throw new AppError(
       'PROFILE_SCOPE_REQUIRED',
-      'Angi en godkjent ramme eller bekreft at lesekontoens BookStack-rettigheter skal brukes med tom ramme.',
+      'Velg et område eller bekreft bruk av BookStack-kontoens rettigheter med tomt område.',
       400,
     );
   const version = await upstream.validate(credential);
   if (authority(config, store, actor).delegate) throw denied();
   store.db
     .transaction(() => {
-      consume(store, actor, confirmation);
+      if (confirmation) consume(store, actor, confirmation);
       const all = catalog(config, store);
-      const old = all.find((v) => v.id === plan.profile);
+      if (draft && all.length >= 500) throw denied();
+      const old = draft ?? all.find((v) => v.id === plan.profile);
       if (!old || old.revision !== plan.revision) throw stale();
       if (
         (old.accountId && old.accountId !== accountId) ||
@@ -898,12 +1036,22 @@ export async function stageProfile(
       const target = profileIdentity(config, old.id);
       if (plan.intent === 'rotate' && store.get(target).tokenId === credential.tokenId)
         throw new AppError('NEW_TOKEN_REQUIRED', 'Rotasjon krever et nytt token.', 409);
-      saveProfile(store, { ...old, account, accountId, ceiling, nativeRead });
+      saveProfile(store, {
+        ...old,
+        account,
+        accountId,
+        ceiling,
+        nativeRead,
+        nativeWrite,
+        expiresOn,
+      });
       store.save(target, credential, version);
     })
     .immediate();
   log({
     event: 'profile_approved',
+    nativeWrite,
+    expiresOn,
     nativeRead,
     profile: plan.profile,
     action: plan.intent,

@@ -693,3 +693,202 @@ test('writer may be drafted blank but can never inherit native permissions', asy
   assert.equal((await api({ ...save, ceiling: [] })).status, 400);
   assert.equal((await api({ ...save, ceiling: [{ book: 3 }] })).body.profile.active, false);
 });
+
+test('new key form and two-way assignments share one atomic reviewed registry', async (t) => {
+  const { api, post, machine, subject, session, f, jwt, managerId, actors } = await accessSetup(
+    t,
+    true,
+    true,
+  );
+  const screen = async (path = '/setup/machines') =>
+    (await f.http().get(path).set('Host', f.host).set('Cookie', session)).text;
+  const form = {
+    create: 'yes',
+    label: 'Drift & web',
+    mode: 'reader',
+    account: 'Manual',
+    accountId: 50,
+    ceiling: '1029#1030',
+    expiresOn: '2099-06-01',
+    dedicated: 'yes',
+    ...bobKey,
+  };
+  const saved = await post('profile-token', form);
+  assert.equal(saved.status, 303);
+  const page = await screen(saved.headers.location.split('#')[0]);
+  assert.match(page, /open><summary>Drift &amp; web/);
+  assert.match(page, /2099-06-01/);
+  assert(!page.includes(bobKey.tokenId));
+  const reg = await post('profile-token', {
+    ...form,
+    mode: 'writer',
+    label: 'Serverdrift',
+    account: 'Ops',
+    accountId: 51,
+    native: 'yes',
+    ceiling: '',
+    expiresOn: '',
+    ...writerKey,
+  });
+  assert.equal(reg.status, 303);
+  const list = async () => (await api({ action: 'list' })).body;
+  const initial = await list();
+  const find = (v: any, accountId: number) =>
+    v.profiles.find((x: any) => x.accountId === accountId);
+  const r = find(initial, 50).id,
+    w = find(initial, 51).id;
+  const fromAgent = async (keys: string[], who = subject) => {
+    const a = (await list()).agents.find((v: any) => v.subject === who);
+    return {
+      action: 'machine_keys_preview',
+      subject: who,
+      revision: a.revision,
+      registryRevision: a.registryRevision,
+      keys,
+    };
+  };
+  const review = await post('machines', await fromAgent([r, w]));
+  assert.equal(review.status, 200);
+  assert.match(review.text, /Kontroller nøkler for maskinen/);
+  assert.match(review.text, /Drift &amp; web/);
+  assert.match(review.text, /Serverdrift/);
+  assert.deepEqual(find(await list(), 50).members, []);
+  assert.equal(
+    (await post('machines', { action: 'key_apply', confirmation: confirmation(review.text) }))
+      .status,
+    303,
+  );
+  assert.deepEqual(find(await list(), 50).members, [subject]);
+  assert.deepEqual(find(await list(), 51).members, [subject]);
+  assert((await screen()).includes('name="keys" value="' + w + '" checked'));
+  assert.equal((await api(await fromAgent([w], 'second'))).status, 403);
+  assert.equal((await api(await fromAgent([r], 'ceo'))).status, 403);
+  const create = {
+    parent: { kind: 'chapter', id: 7 },
+    format: 'markdown',
+    content: 'test',
+    name: 'synthetic',
+  };
+  assert.equal(decode(await machine('create_page', create)).data.id, 22);
+  assert.equal(actors.at(-1), 'Token ' + writerKey.tokenId);
+  assert.equal(
+    decode(await machine('update_page', { id: 22, name: 'edit', profile: w })).data.id,
+    22,
+  );
+  assert.equal(
+    decode(await machine('update_page', { id: 22, name: 'no', profile: r })).code,
+    'DOCUMENT_DENIED',
+  );
+  const stalePlan = (await api(await fromAgent([]))).body.preview;
+  const addSecond = (
+    await api({
+      action: 'key_preview',
+      intent: 'assign',
+      profile: r,
+      revision: 2,
+      members: [subject, 'second'],
+    })
+  ).body.preview;
+  assert.equal(
+    (await api({ action: 'key_apply', confirmation: addSecond.confirmation })).status,
+    200,
+  );
+  assert.equal(
+    (await api({ action: 'key_apply', confirmation: stalePlan.confirmation })).status,
+    409,
+  );
+  const both = await list();
+  assert.deepEqual(find(both, 50).members, [subject, 'second']);
+  assert.deepEqual(find(both, 51).members, [subject]);
+  const key = await jwt(managerId, hash('ceo'));
+  const ceo = async (args: any) => decode(await machine('machine_manage', args, key));
+  const preview = (await ceo(await fromAgent([w]))).data.preview;
+  assert.deepEqual(preview.removed, [r]);
+  assert.equal(
+    (await ceo({ action: 'key_apply', confirmation: preview.confirmation })).data.profiles[0].id,
+    w,
+  );
+  assert.deepEqual(find(await list(), 50).members, ['second']);
+  const removeAll = await post('machines', await fromAgent([]));
+  assert.equal(
+    (await post('machines', { action: 'key_apply', confirmation: confirmation(removeAll.text) }))
+      .status,
+    303,
+  );
+  assert.equal(decode(await machine('connection_status', {})).data.pending, true);
+  assert.equal((await api(await fromAgent([w], 'second'))).status, 403);
+});
+test('expiry and native permissions require human approval, no grant on registration', async (t) => {
+  const { api, machine, subject, managerId, jwt, calls } = await accessSetup(t, true);
+  const register = {
+    action: 'key_save',
+    create: { label: 'Drift', mode: 'writer' },
+    dedicated: true,
+    credential: writerKey,
+    account: 'Ops',
+    accountId: 44,
+  };
+  assert.equal((await api(register)).status, 400);
+  assert.equal((await api({ ...register, nativeRead: true })).status, 400);
+  assert.equal(
+    (await api({ ...register, nativeWrite: true, expiresOn: '2026-02-30' })).status,
+    400,
+  );
+  const item = (await api({ ...register, nativeWrite: true })).body.profile;
+  assert.deepEqual(item.members, []);
+  const plan = (
+    await api({
+      action: 'key_preview',
+      intent: 'assign',
+      profile: item.id,
+      revision: 1,
+      members: [subject],
+    })
+  ).body.preview;
+  assert.equal((await api({ action: 'key_apply', confirmation: plan.confirmation })).status, 200);
+  const edit = {
+    action: 'profile',
+    profile: item.id,
+    revision: 2,
+    expiresOn: '2000-08-15',
+    label: 'Utløpt',
+  };
+  const ceo = await jwt(managerId, hash('ceo'));
+  assert.equal(decode(await machine('machine_manage', edit, ceo)).code, 'MACHINE_DENIED');
+  const result = (await api(edit)).body.profiles[0];
+  assert.equal(result.expired, true);
+  assert.equal(result.active, false);
+  const before = calls.length;
+  assert.equal(decode(await machine('read', { kind: 'pages', id: 22 })).code, 'MACHINE_UNBOUND');
+  assert.equal((await machine('update_page', { id: 22, name: 'no' })).status, 403);
+  assert.equal(calls.length, before);
+  assert.equal(
+    (await api({ ...edit, revision: 3, expiresOn: null, targets: [{ book: 3, chapter: 7 }] }))
+      .status,
+    200,
+  );
+  assert.equal(
+    decode(await machine('update_page', { id: 23, name: 'outside' })).code,
+    'DOCUMENT_DENIED',
+  );
+});
+
+test('machine console resumes after Keycloak login and opens new key form', async (t) => {
+  const { f, session } = await accessSetup(t, true, true);
+  const get = async (path: string) => f.http().get(path).set('Host', f.host);
+  const entry = await get('/setup/machines');
+  assert.equal(entry.headers.location, '/auth/login?next=machines');
+  const start = await get(entry.headers.location);
+  const state = new URL(start.headers.location).searchParams.get('state');
+  const back = await f
+    .http()
+    .get('/auth/callback?state=' + state + '&code=test')
+    .set('Host', f.host)
+    .set('Cookie', start.headers['set-cookie'][0].split(';')[0]);
+  assert.equal(back.headers.location, '/setup/machines');
+  const page = await f.http().get('/setup/machines').set('Host', f.host).set('Cookie', session);
+  assert.match(page.text, /id="new-key" open/);
+  assert.match(page.text, /Registrer ny nøkkel/);
+  assert.match(page.text, /name="expiresOn" type="date"/);
+  assert.match(page.text, /option value="writer">Lesing og skriving/);
+});

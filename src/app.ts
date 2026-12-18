@@ -37,6 +37,7 @@ function same(a: unknown, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 interface Flow extends LoginAttempt {
+  machines?: boolean;
   expires: number;
 }
 export function createApp(
@@ -160,7 +161,7 @@ export function createApp(
       expires: now + 5 * 60_000,
     };
     const location = await idp.login(attempt);
-    flows.set(hash(handle), attempt);
+    flows.set(hash(handle), { ...attempt, machines: req.query.next === 'machines' });
     res.cookie(flowCookie, handle, { ...cookieOptions, maxAge: 5 * 60_000 });
     res.redirect(location);
   });
@@ -184,14 +185,16 @@ export function createApp(
       ...cookieOptions,
       maxAge: Math.max(0, Math.min(15 * 60_000, principal.expiresAt * 1000 - Date.now())),
     });
-    res.redirect('/setup');
+    res.redirect(
+      attempt.machines && canManage(config, store, principal) ? '/setup/machines' : '/setup',
+    );
   });
   function requireSession(req: Request, res: Response, next: express.NextFunction): void {
     const id = req.cookies?.[sessionCookie];
     const session = typeof id === 'string' ? store.session(id) : undefined;
     if (!session) {
       if (req.method === 'GET') {
-        res.redirect('/auth/login');
+        res.redirect(req.path === '/setup/machines' ? '/auth/login?next=machines' : '/auth/login');
         return;
       }
       next(
@@ -237,7 +240,7 @@ export function createApp(
       );
   });
   const form = express.urlencoded({ extended: false, limit: '48kb', parameterLimit: 520 });
-  app.get('/setup/machines', requireSession, async (_req, res) => {
+  app.get('/setup/machines', requireSession, async (req, res) => {
     const { principal, csrf } = res.locals.session;
     const data = await manage(
       config,
@@ -250,29 +253,51 @@ export function createApp(
     );
     res
       .type('html')
-      .send(consolePage(data, csrf, data.delegated ? [] : people(config, store, principal)));
+      .send(
+        consolePage(
+          data,
+          csrf,
+          data.delegated ? [] : people(config, store, principal),
+          typeof req.query.key === 'string' ? req.query.key : undefined,
+          typeof req.query.machine === 'string' ? req.query.machine : undefined,
+        ),
+      );
   });
   app.post('/setup/profile-token', formLimit, requireSession, form, csrf, async (req, res) => {
     if (req.body.dedicated !== 'yes')
       throw new AppError('CONFIRM_ACCOUNT', 'Bekreft maskinkonto.', 400);
-    await stageProfile(
+    const saved = await stageProfile(
       config,
       store,
       bookstack,
       res.locals.session.principal,
       {
         confirmation: req.body.confirmation,
+        create:
+          req.body.create === 'yes' ? { label: req.body.label, mode: req.body.mode } : undefined,
+        expiresOn: req.body.expiresOn || undefined,
         account: req.body.account,
         accountId: Number(req.body.accountId),
         dedicated: true,
         ceiling: parseScopes(req.body.ceiling),
-        nativeRead: req.body.nativeRead === 'yes',
+        nativeRead:
+          req.body.nativeRead === 'yes' ||
+          (req.body.native === 'yes' && req.body.mode === 'reader'),
+        nativeWrite:
+          req.body.nativeWrite === 'yes' ||
+          (req.body.native === 'yes' && req.body.mode === 'writer'),
         credential: { tokenId: req.body.tokenId, tokenSecret: req.body.tokenSecret },
       },
       log,
       res.locals.correlationId,
     );
-    res.redirect(303, '/setup/machines');
+    const key = saved.profile?.id;
+    res.redirect(
+      303,
+      key
+        ? '/setup/machines?key=' + encodeURIComponent(key) + '#' + encodeURIComponent(key)
+        : '/setup/machines',
+    );
   });
   app.post('/setup/machine-token', formLimit, requireSession, form, csrf, async (req, res) => {
     if (req.body.dedicated !== 'yes')
@@ -312,9 +337,29 @@ export function createApp(
       res.locals.correlationId,
     );
     if ('preview' in result && result.preview) {
+      const view = await manage(
+        config,
+        store,
+        bookstack,
+        res.locals.session.principal,
+        { action: 'list' },
+        log,
+        res.locals.correlationId,
+      );
+      const names = new Map(view.agents.map((a) => [a.subject, a.label ?? a.subject]));
       res
         .type('html')
-        .send(previewPage(result.preview, result.profiles[0]!, res.locals.session.csrf));
+        .send(previewPage(result.preview, result.profiles, res.locals.session.csrf, names));
+      return;
+    }
+    if ('subject' in result && typeof result.subject === 'string') {
+      const subject = encodeURIComponent(result.subject);
+      res.redirect(303, '/setup/machines?machine=' + subject + '#machine-' + subject);
+      return;
+    }
+    if (result.profiles.length === 1 && ['key_apply', 'profile'].includes(req.body.action)) {
+      const key = encodeURIComponent(result.profiles[0]!.id);
+      res.redirect(303, '/setup/machines?key=' + key + '#' + key);
       return;
     }
     res.redirect(303, '/setup/machines');
