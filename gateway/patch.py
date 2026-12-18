@@ -12,7 +12,8 @@ if __name__ == "__main__":
     assert "bookstack_binding_digest" not in code
     marker = "        record_auth_resolution(server.server_id, AuthResolution.unresolved)\n"
     assert code.count(marker) == 1
-    hook = """        if bookstack_machine_route(user_api_key_auth, server, BOOKSTACK_MACHINE_SETTINGS):
+    hook = """        bookstack_machine = bookstack_machine_route(user_api_key_auth, server, BOOKSTACK_MACHINE_SETTINGS)
+        if bookstack_machine:
             mcp_auth_header = await bookstack_authorization(user_api_key_auth, server, BOOKSTACK_MACHINE_SETTINGS)
             # Copy only for this egress operation. Personal OAuth keeps using the registered server.
             server = server.model_copy(update={
@@ -32,6 +33,15 @@ if __name__ == "__main__":
             subject_token = None
 """
     code = code.replace(marker, hook + marker)
+    # OAuth discovery reloads the shared registered server by ID. Skip that
+    # lookup only for the authenticated machine's private, signed egress copy.
+    begin = code.index("    async def _create_mcp_client(")
+    end_client = code.index("\n    async def ", begin + 1)
+    client = code[begin:end_client]
+    discovery = "await self.ensure_oauth_metadata_discovered(server)"
+    assert client.count(discovery) == 1
+    client = client.replace(discovery, "server if bookstack_machine else " + discovery)
+    code = code[:begin] + client + code[end_client:]
     preflight = "        spec: Final = to_server_spec(server)\n"
     start = code.index("    async def has_user_oauth_token(")
     end = code.index("\n    async def ", start + 1)
