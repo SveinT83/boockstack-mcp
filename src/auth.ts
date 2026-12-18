@@ -18,6 +18,7 @@ export interface Principal {
   machine?: true;
   manager?: boolean;
   pending?: boolean;
+  routes?: import('./profiles.js').Route[];
   label?: string;
   access?: import('./access.js').Access;
 }

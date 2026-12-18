@@ -21,8 +21,9 @@ import {
   registerPerson,
   setAdmin,
   stageNative,
+  stageProfile,
 } from './access.js';
-import { consolePage, formCommand } from './console.js';
+import { consolePage, formCommand, parseScopes, previewPage } from './console.js';
 import { MACHINE_PATH } from './machine.js';
 import { escapeHtml as esc, page, stylesheet } from './html.js';
 
@@ -235,7 +236,7 @@ export function createApp(
         ),
       );
   });
-  const form = express.urlencoded({ extended: false, limit: '4kb', parameterLimit: 10 });
+  const form = express.urlencoded({ extended: false, limit: '48kb', parameterLimit: 520 });
   app.get('/setup/machines', requireSession, async (_req, res) => {
     const { principal, csrf } = res.locals.session;
     const data = await manage(
@@ -250,6 +251,27 @@ export function createApp(
     res
       .type('html')
       .send(consolePage(data, csrf, data.delegated ? [] : people(config, store, principal)));
+  });
+  app.post('/setup/profile-token', formLimit, requireSession, form, csrf, async (req, res) => {
+    if (req.body.dedicated !== 'yes')
+      throw new AppError('CONFIRM_ACCOUNT', 'Bekreft maskinkonto.', 400);
+    await stageProfile(
+      config,
+      store,
+      bookstack,
+      res.locals.session.principal,
+      {
+        confirmation: req.body.confirmation,
+        account: req.body.account,
+        accountId: Number(req.body.accountId),
+        dedicated: true,
+        ceiling: parseScopes(req.body.ceiling),
+        credential: { tokenId: req.body.tokenId, tokenSecret: req.body.tokenSecret },
+      },
+      log,
+      res.locals.correlationId,
+    );
+    res.redirect(303, '/setup/machines');
   });
   app.post('/setup/machine-token', formLimit, requireSession, form, csrf, async (req, res) => {
     if (req.body.dedicated !== 'yes')
@@ -278,8 +300,8 @@ export function createApp(
     );
     res.redirect(303, '/setup/machines');
   });
-  app.post('/setup/machines', formLimit, requireSession, form, csrf, async (req, res) => {
-    await manage(
+  app.post('/setup/machines', mcpLimit, requireSession, form, csrf, async (req, res) => {
+    const result = await manage(
       config,
       store,
       bookstack,
@@ -288,6 +310,12 @@ export function createApp(
       log,
       res.locals.correlationId,
     );
+    if ('preview' in result && result.preview) {
+      res
+        .type('html')
+        .send(previewPage(result.preview, result.profiles[0]!, res.locals.session.csrf));
+      return;
+    }
     res.redirect(303, '/setup/machines');
   });
   app.post('/api/machines', mcpLimit, express.json({ limit: '32kb' }), async (req, res) => {
@@ -298,6 +326,13 @@ export function createApp(
     const actor = await idp.verify(req.headers.authorization!.slice(7));
     if (req.body?.action !== 'list' && !actor.scopes.includes(WRITE_SCOPE))
       throw new AppError('MCP_WRITE_SCOPE_REQUIRED', 'Mangler skrivetilgang.', 403);
+    if (req.body?.action === 'key_save') {
+      const { action, ...payload } = req.body;
+      res.json(
+        await stageProfile(config, store, bookstack, actor, payload, log, res.locals.correlationId),
+      );
+      return;
+    }
     res.json(
       await manage(config, store, bookstack, actor, req.body, log, res.locals.correlationId),
     );

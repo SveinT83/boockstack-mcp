@@ -54,6 +54,20 @@ export class Store {
   }
   save(p: Pick<Principal, 'issuer' | 'subject'>, credentials: Credentials, version: string): void {
     const key = identityKey(p);
+    // A profile must never reuse another profile, personal or direct machine token,
+    // including when the personal credential is added later.
+    const profile = p.issuer.endsWith('/machine-profile');
+    const others = this.db
+      .prepare('SELECT identity,encrypted FROM credentials WHERE identity<>?')
+      .all(key) as { identity: string; encrypted: string }[];
+    for (const other of others) {
+      if (!profile && !JSON.parse(other.identity)[0].endsWith('/machine-profile')) continue;
+      if (
+        this.vault.open<Credentials>(other.encrypted, 'bookstack:' + other.identity).tokenId ===
+        credentials.tokenId
+      )
+        throw new AppError('TOKEN_IN_USE', 'Tokenet brukes av en annen identitet.', 409);
+    }
     const encrypted = this.vault.seal(credentials, `bookstack:${key}`);
     this.db
       .prepare(
