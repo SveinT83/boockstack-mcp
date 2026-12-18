@@ -571,3 +571,125 @@ test('registry: signed CEO and personal admin, exclusive writer, no cross-key fa
     ),
   );
 });
+
+test('blank reader scope follows BookStack only after interactive approval and explicit assignment', async (t) => {
+  const { post, f, session, api, machine, subject, jwt, others, calls } = await accessSetup(
+    t,
+    true,
+    true,
+  );
+  const screen = async () =>
+    (await f.http().get('/setup/machines').set('Host', f.host).set('Cookie', session)).text;
+  assert.doesNotMatch(await screen(), /name="targets" required/);
+  const plan = await post('machines', {
+    action: 'key_preview',
+    profile: reader,
+    revision: 1,
+    intent: 'register',
+  });
+  assert.match(plan.text, /Bruk lesekontoens rettigheter i BookStack/);
+  assert.doesNotMatch(plan.text, /name="nativeRead" value="yes" checked/);
+  const save = {
+    confirmation: confirmation(plan.text),
+    account: 'Manual',
+    accountId: 32,
+    dedicated: 'yes',
+    ceiling: '',
+    ...bobKey,
+  };
+  assert.equal((await post('profile-token', save)).status, 400);
+  assert.equal(
+    (await post('profile-token', { ...save, nativeRead: 'yes', ceiling: '3' })).status,
+    400,
+  );
+  assert.equal((await post('profile-token', { ...save, nativeRead: 'yes' })).status, 303);
+  const read = async (id: number, key?: string) =>
+    decode(await machine('read', { kind: 'pages', id }, key));
+  assert.equal((await read(22)).code, 'MACHINE_UNBOUND');
+  const assign = await post('machines', {
+    action: 'key_preview',
+    profile: reader,
+    intent: 'assign',
+    revision: 2,
+    members: subject,
+  });
+  assert.match(assign.text, /Lesekontoens rettigheter i BookStack/);
+  assert.equal(
+    (await post('machines', { action: 'key_apply', confirmation: confirmation(assign.text) }))
+      .status,
+    303,
+  );
+  assert.equal((await read(22)).data.markdown, 'draft');
+  assert.equal((await read(1030)).data.markdown, 'A');
+  assert.equal((await read(99)).code, 'BOOKSTACK_PERMISSION_DENIED');
+  assert.equal(
+    (await read(22, await jwt(others[0]!.userId, hash('second')))).code,
+    'MACHINE_UNBOUND',
+  );
+  assert.equal(decode(await machine('connection_status', {})).data.effective.nativeRead, true);
+  for (const res of [
+    await machine('browse', { kind: 'pages' }),
+    await machine('search', { query: 'test' }),
+  ])
+    assert.deepEqual(
+      decode(res).data.data.map((r: any) => r.id),
+      [1030, 1031, 22, 23, 24],
+    );
+  assert.equal((await machine('update_page', { id: 22, name: 'never' })).status, 403);
+  assert(!calls.some((c) => /^(PUT|POST)/.test(c)));
+  const edit = { action: 'profile', profile: reader, revision: 3, targets: [{ book: 3 }] };
+  assert.equal((await api({ ...edit, nativeRead: true })).status, 400);
+  assert.equal((await api(edit)).status, 200);
+  assert.equal((await read(1030)).code, 'DOCUMENT_DENIED');
+  assert.equal((await api({ ...edit, revision: 4, targets: [] })).status, 200);
+  assert.equal((await read(1030)).data.markdown, 'A');
+  const rotate = (
+    await api({ action: 'key_preview', intent: 'rotate', profile: reader, revision: 5 })
+  ).body.preview;
+  const swap = {
+    action: 'key_save',
+    confirmation: rotate.confirmation,
+    account: 'Manual',
+    accountId: 32,
+    dedicated: true,
+    credential: writerKey,
+  };
+  assert.equal((await api(swap)).status, 400);
+  assert.equal((await api({ ...swap, ceiling: [{ book: 3 }] })).status, 200);
+  assert.equal((await read(22)).code, 'MACHINE_UNBOUND');
+});
+test('writer may be drafted blank but can never inherit native permissions', async (t) => {
+  const { post, api } = await accessSetup(t, true);
+  assert.equal(
+    (
+      await post('machines', {
+        action: 'profile',
+        profile: writer,
+        label: 'Web',
+        mode: 'writer',
+        revision: 0,
+        targets: '',
+        enabled: 'yes',
+      })
+    ).status,
+    303,
+  );
+  const preview = await post('machines', {
+    action: 'key_preview',
+    intent: 'register',
+    profile: writer,
+    revision: 1,
+  });
+  assert.doesNotMatch(preview.text, /name="nativeRead"/);
+  const save = {
+    action: 'key_save',
+    confirmation: confirmation(preview.text),
+    account: 'Writer',
+    accountId: 42,
+    dedicated: true,
+    credential: writerKey,
+  };
+  assert.equal((await api({ ...save, nativeRead: true })).status, 400);
+  assert.equal((await api({ ...save, ceiling: [] })).status, 400);
+  assert.equal((await api({ ...save, ceiling: [{ book: 3 }] })).body.profile.active, false);
+});

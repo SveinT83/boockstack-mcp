@@ -93,7 +93,9 @@ dedicated credentials, including managers, stay in their original namespace.
 They cannot be selected for automatic migration.
 
 1. Set the profile name, mode and target books or chapters. Use `20/45` for
-   chapter 45 of book 20. An empty active scope denies all access.
+   chapter 45 of book 20. For shared reading, open **Felles håndbøker**
+   (agent-leser) and leave the book and chapter field blank if the dedicated
+   account already has exactly the desired read permissions.
 2. Create one restricted BookStack account and one native token for shared
    reading. Create a separate account and token for each writing agent. Give
    each account Access System API. Grant only the selected content rights.
@@ -101,7 +103,14 @@ They cannot be selected for automatic migration.
    Exclude global Viewer, moves, deletion, administration and permission changes.
 3. Choose **Registrer eksisterende token**. Check the account name, numeric
    BookStack user ID, rights and expiry manually. Supply the approved maximum
-   scope, token ID and secret in the secure form. The API test verifies version
+   scope, token ID and secret in the secure form. For a reader you can
+   instead select **Bruk lesekontoens rettigheter i BookStack** and leave
+   the ceiling blank. This requires explicit confirmation on every registration
+   or rotation. With this approval, empty targets follow the account's current
+   BookStack read permissions, including future changes. Explicit targets
+   narrow that access. Clearing them restores the approved native read scope.
+   Without this approval, empty targets deny access. Writers always require
+   explicit scope. The API test verifies version
    and access only. Account metadata is an administrator attestation. The same
    native user ID cannot be registered on two profiles. The token is encrypted
    once and never returned. Only a human administrator can submit credentials.
@@ -129,7 +138,7 @@ use fictitious subjects and revisions. Refresh the list before each change.
 - `{"action":"profile","profile":"agent-writer-one","mode":"writer","label":"Writer One","revision":0,"targets":[{"book":20,"chapter":45}]}` creates a profile. Use mode reader for a shared key. Updates use the current revision. Mode and approved ceiling cannot be changed here.
 - `{"action":"key_preview","intent":"assign","profile":"agent-leser","revision":3,"members":["worker-one","worker-two"]}` previews replacement of the entire selection. Check added, removed, affected and final members. An empty array unassigns everyone.
 - `key_apply` takes only the confirmation reference from preview. It expires after ten minutes, belongs to the initiating actor, and commits once against the same revision. Stale changes fail atomically.
-- Human administrators use key_preview with intent register, rotate or remove and no members. Removal uses key_apply. Registration and rotation use the protected form or personal HTTPS API only. POST action key_save with confirmation, account, numeric accountId, ceiling, dedicated set to true and credential containing tokenId and tokenSecret. Never send credential values through MCP, logs, chat or shell arguments.
+- Human administrators use key_preview with intent register, rotate or remove and no members. Removal uses key_apply. Registration and rotation use the protected form or personal HTTPS API only. POST action key_save with confirmation, account, numeric accountId, ceiling, dedicated set to true and credential containing tokenId and tokenSecret. For reader profiles only, the human administrator may set nativeRead to true with an empty ceiling. Never send credential values through MCP, logs, chat or shell arguments.
 
 ## Dedicated accounts and earlier bindings
 

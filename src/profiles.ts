@@ -15,6 +15,8 @@ export type Profile = {
   revision: number;
   targets: Scope[];
   ceiling?: Scope[];
+  // Only human token registration can authorize a native read ceiling.
+  nativeRead?: boolean;
   enabled: boolean;
   members: string[];
 };
@@ -55,8 +57,9 @@ export function catalog(config: Config, store: Store) {
       active:
         p.enabled &&
         connection.connected &&
-        !!p.targets.length &&
-        within(p.targets, p.ceiling ?? []),
+        (p.nativeRead === true
+          ? p.mode === 'reader' && p.ceiling?.length === 0
+          : !!p.targets.length && within(p.targets, p.ceiling ?? [])),
     };
   });
 }
@@ -81,6 +84,7 @@ export function saveProfile(store: Store, item: Profile) {
     targets,
     enabled,
     ceiling,
+    nativeRead,
     account,
     accountId,
     members,
@@ -91,7 +95,7 @@ export function saveProfile(store: Store, item: Profile) {
       ([...targets, ...(ceiling ?? [])].some((t) => t.page) ||
         members.length > 1 ||
         members.some((s) => s !== owner))) ||
-    (ceiling && !within(targets, ceiling))
+    (nativeRead ? mode !== 'reader' || ceiling?.length !== 0 : ceiling && !within(targets, ceiling))
   )
     throw new AppError(
       'PROFILE_LIMIT',
@@ -106,6 +110,7 @@ export function saveProfile(store: Store, item: Profile) {
     targets,
     enabled,
     ceiling,
+    nativeRead,
     account,
     accountId,
     members,
@@ -135,6 +140,9 @@ export function routes(profiles: Catalog, subject: string): Route[] {
       mode: p.mode,
       active: p.active,
       access: {
+        ...(p.active && p.nativeRead && p.mode === 'reader' && !p.targets.length
+          ? { nativeRead: true }
+          : {}),
         read: p.active ? p.targets : [],
         write: p.active && p.mode === 'writer' ? p.targets : [],
       },
@@ -142,6 +150,7 @@ export function routes(profiles: Catalog, subject: string): Route[] {
 }
 export function combined(active: Route[]): Access {
   return {
+    ...(active.some((p) => p.access.nativeRead) ? { nativeRead: true } : {}),
     read: active.flatMap((p) => p.access.read),
     write: active.flatMap((p) => p.access.write),
   };

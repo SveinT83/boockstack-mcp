@@ -8,8 +8,9 @@ const row = (v: unknown): Row =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {};
 const denied = () => new AppError('DOCUMENT_DENIED', 'Dokumentet er utenfor tildelt område.', 403);
 const valid = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
-function allowed(scopes: Scope[], kind: Entity, item: Row) {
+function allowed(scopes: Scope[], kind: Entity, item: Row, nativeRead = false) {
   if (kind === 'shelves' || !valid(item.id)) return false;
+  if (nativeRead) return true;
   const book = kind === 'books' ? item.id : item.book_id;
   return scopes.some(
     (s) =>
@@ -36,14 +37,21 @@ export class ScopedBooks {
     private api: BookStack,
     private access: Access,
   ) {}
-  private async check(c: Credentials, kind: Entity, id: number, scopes: Scope[]) {
-    if (kind === 'shelves' || (kind === 'books' && !allowed(scopes, kind, { id }))) throw denied();
+  private async check(
+    c: Credentials,
+    kind: Entity,
+    id: number,
+    scopes: Scope[],
+    nativeRead = false,
+  ) {
+    if (kind === 'shelves' || (kind === 'books' && !allowed(scopes, kind, { id }, nativeRead)))
+      throw denied();
     const item = row(await this.api.read(c, kind, id));
-    if (item.id !== id || !allowed(scopes, kind, item)) throw denied();
+    if (item.id !== id || !allowed(scopes, kind, item, nativeRead)) throw denied();
     return item;
   }
   async read(c: Credentials, kind: Entity, id: number) {
-    const item = await this.check(c, kind, id, this.access.read);
+    const item = await this.check(c, kind, id, this.access.read, this.access.nativeRead);
     // Never pass through nested search previews, relations or rendered page inclusions.
     if (kind === 'pages')
       return { ...summary(item), markdown: item.markdown, html: item.raw_html, tags: item.tags };
@@ -54,7 +62,12 @@ export class ScopedBooks {
       contents: (Array.isArray(contents) ? contents : []).flatMap((value) => {
         const child = row(value),
           type = kind === 'chapters' ? 'pages' : kindOf(child.type);
-        if (!type || type === 'books' || !allowed(this.access.read, type, child)) return [];
+        if (
+          !type ||
+          type === 'books' ||
+          !allowed(this.access.read, type, child, this.access.nativeRead)
+        )
+          return [];
         if (kind === 'chapters' && (type !== 'pages' || child.chapter_id !== id)) return [];
         return [{ ...summary(child), kind: type }];
       }),
@@ -79,7 +92,8 @@ export class ScopedBooks {
         if (page.id !== item.id || page.book_id !== item.book_id) continue;
         item = page;
       }
-      if (allowed(this.access.read, type, item)) data.push({ ...summary(item), kind: type });
+      if (allowed(this.access.read, type, item, this.access.nativeRead))
+        data.push({ ...summary(item), kind: type });
     }
     return { data };
   }

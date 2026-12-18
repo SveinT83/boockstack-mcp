@@ -266,6 +266,7 @@ export function createApp(
         accountId: Number(req.body.accountId),
         dedicated: true,
         ceiling: parseScopes(req.body.ceiling),
+        nativeRead: req.body.nativeRead === 'yes',
         credential: { tokenId: req.body.tokenId, tokenSecret: req.body.tokenSecret },
       },
       log,

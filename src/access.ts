@@ -31,7 +31,7 @@ export const scope = z
   .strict()
   .refine((s) => !(s.chapter && s.page));
 export type Scope = z.infer<typeof scope>;
-export type Access = { read: Scope[]; write: Scope[] };
+export type Access = { read: Scope[]; write: Scope[]; nativeRead?: boolean };
 const scopes = z.array(scope).max(250);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const agent = z
@@ -551,7 +551,13 @@ export async function manage(
             });
           } else if (plan.intent === 'remove' && !delegate) {
             store.remove(profileIdentity(config, item.id));
-            saveProfile(store, { ...item, members: [], enabled: false, ceiling: undefined });
+            saveProfile(store, {
+              ...item,
+              members: [],
+              enabled: false,
+              ceiling: undefined,
+              nativeRead: false,
+            });
           } else throw denied();
           return plan;
         })
@@ -853,16 +859,25 @@ export async function stageProfile(
       account: z.string().trim().min(1).max(100),
       accountId: id,
       dedicated: z.literal(true),
-      ceiling: scopes.min(1),
+      ceiling: scopes.default([]),
+      nativeRead: z.boolean().default(false),
       credential: credentialsSchema,
     })
     .strict()
     .safeParse(input);
   if (!parsed.success)
     throw new AppError('INVALID_PROFILE', 'Kontroller konto, godkjent ramme og token.', 400);
-  const { confirmation, account, accountId, ceiling, credential } = parsed.data;
+  const { confirmation, account, accountId, ceiling, nativeRead, credential } = parsed.data;
   const plan = inspectPreview(store, actor, confirmation);
   if (plan.intent !== 'register' && plan.intent !== 'rotate') throw denied();
+  const profile = catalog(config, store).find((p) => p.id === plan.profile);
+  if (!profile || profile.revision !== plan.revision) throw stale();
+  if (nativeRead ? profile.mode !== 'reader' || ceiling.length > 0 : !ceiling.length)
+    throw new AppError(
+      'PROFILE_SCOPE_REQUIRED',
+      'Angi en godkjent ramme eller bekreft at lesekontoens BookStack-rettigheter skal brukes med tom ramme.',
+      400,
+    );
   const version = await upstream.validate(credential);
   if (authority(config, store, actor).delegate) throw denied();
   store.db
@@ -883,12 +898,13 @@ export async function stageProfile(
       const target = profileIdentity(config, old.id);
       if (plan.intent === 'rotate' && store.get(target).tokenId === credential.tokenId)
         throw new AppError('NEW_TOKEN_REQUIRED', 'Rotasjon krever et nytt token.', 409);
-      saveProfile(store, { ...old, account, accountId, ceiling });
+      saveProfile(store, { ...old, account, accountId, ceiling, nativeRead });
       store.save(target, credential, version);
     })
     .immediate();
   log({
     event: 'profile_approved',
+    nativeRead,
     profile: plan.profile,
     action: plan.intent,
     affected: plan.affected,
