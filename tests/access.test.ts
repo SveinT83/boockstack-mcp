@@ -21,7 +21,7 @@ function decode(res: any) {
       );
   return JSON.parse(body.result.content[0].text);
 }
-async function accessSetup(t: any) {
+async function accessSetup(t: any, gatewayOnly = false) {
   const dir = mkdtempSync(join(tmpdir(), 'machine-test-'));
   const machinePolicyFile = join(dir, 'policy'),
     machineGrantsFile = join(dir, 'grants');
@@ -49,6 +49,7 @@ async function accessSetup(t: any) {
         manager: true,
         shared: false,
         legacy: true,
+        gatewayOnly,
         expiresAt,
         areas: ['historical'],
       },
@@ -295,4 +296,14 @@ test('legacy credentials stay separate; signed manager may bind others but canno
   );
   assert.equal((await api({ action: 'revoke', subject: 'ceo', revision: 0 })).status, 200);
   for (const k of [old, key]) assert.equal((await machine('connection_status', {}, k)).status, 401);
+});
+test('gateway-only migration retains the native binding, rejects shared bearer and denies pending worker content', async (t) => {
+  const { machine, old, jwt, managerId, calls, f } = await accessSetup(t, true);
+  f.store.save(machineIdentity(config, 'ceo'), bobKey, 'v26.09.2');
+  assert.equal((await machine('connection_status', {}, old)).status, 401);
+  const key = await jwt(managerId, hash('ceo'));
+  assert.equal(decode(await machine('connection_status', {}, key)).data.connected, true);
+  assert.equal(decode(await machine('connection_status', {})).data.pending, true);
+  assert.equal(decode(await machine('read', { kind: 'pages', id: 1030 })).code, 'MACHINE_UNBOUND');
+  assert.deepEqual(calls, []);
 });

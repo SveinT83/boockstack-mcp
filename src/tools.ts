@@ -101,6 +101,12 @@ export function createServer(
               403,
             );
           }
+          if (principal.pending && tool !== 'bookstack_connection_status')
+            throw new AppError(
+              'MACHINE_UNBOUND',
+              'Maskinen har ingen aktiv BookStack-tildeling.',
+              403,
+            );
           const data = await action(schema.parse(args));
           log({
             event: 'tool',
@@ -163,7 +169,14 @@ export function createServer(
     false,
     async () => {
       const status = store.status(principal);
-      if (principal.machine) return status;
+      if (principal.machine)
+        return {
+          ...status,
+          subject: principal.subject,
+          ...(principal.pending
+            ? { connected: false, pending: true }
+            : { effective: principal.access }),
+        };
       return {
         ...status,
         setupUrl,

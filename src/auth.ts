@@ -17,6 +17,7 @@ export interface Principal {
   expiresAt: number;
   machine?: true;
   manager?: boolean;
+  pending?: boolean;
   label?: string;
   access?: import('./access.js').Access;
 }

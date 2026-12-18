@@ -52,7 +52,10 @@ Two clients using the same personal identity have the same rights and audit acto
 
 Keep each earlier subject with `legacy: true`, its exact expiry and the first
 area matching approved existing writes. The original grant file and encrypted
-credential stay in place. Original bearer keys never authorize management.
+credential stay in place. Set `gatewayOnly: true` where the previous bearer was shared. This rejects
+direct presentation of that key while retaining its expiry, grant ceiling and
+native credential for the individually verified gateway principal.
+Original bearer keys never authorize management.
 Rotation to a signed-only binding retires the legacy key. Revocation takes
 precedence over both paths. A pre-policy installation retains native-only
 scope enforcement for old keys until migration.
@@ -76,6 +79,8 @@ expose the assertion to the calling model or put it in logs.
 Restrict worker tools to status, search, browse, read and the two page operations.
 The gateway can further restrict this list. Managers also need the two management
 tools. Clients must use their own LiteLLM key and the selected MCP alias.
+A registered worker awaiting its first binding can discover tools and retrieve
+pending status. Requests for documents fail before accessing native credentials.
 A direct PaperClip connection using a server-wide credential does not satisfy
 the per-agent requirement.
 

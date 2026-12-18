@@ -36,6 +36,7 @@ const agent = z
     nativeFile: z.string().startsWith('/').optional(),
     // Only accounts already in the machine namespace may be adopted.
     legacy: z.boolean().default(false),
+    gatewayOnly: z.boolean().default(false),
     areas: z.array(machineSubject).default([]),
     shared: z.boolean().default(true),
     expiresAt: z.iso.datetime(),
@@ -152,7 +153,7 @@ export async function authenticateMachine(
     legacy: Principal | undefined;
   if (token.startsWith('bs_agent_')) {
     legacy = verifyMachine(config, token);
-    a = p.agents.find((v) => v.legacy && v.subject === legacy!.subject);
+    a = p.agents.find((v) => v.legacy && !v.gatewayOnly && v.subject === legacy!.subject);
     expiresAt = legacy.expiresAt;
   } else {
     if (!p.gateway) throw login();
@@ -180,6 +181,18 @@ export async function authenticateMachine(
   }
   if (!a || Date.parse(a.expiresAt) <= Date.now()) throw login();
   const s = state(store, a.subject) ?? inherited(config, a);
+  // A new, verified worker may discover tools before a native token is staged.
+  // Never treat a revoked or expired grant as a pending enrollment.
+  if (!s && !legacy && !a.legacy && !a.manager && pin && a.initialPin === pin) {
+    return {
+      ...machineIdentity(config, a.subject),
+      machine: true,
+      pending: true,
+      access: { read: [], write: [] },
+      expiresAt,
+      scopes: [READ_SCOPE],
+    };
+  }
   if (a.legacy && !s?.legacyDisabled && !inherited(config, a)) throw login();
   if (!s || s.revoked || (legacy ? s.legacyDisabled : !pin || s.pin !== pin)) throw login();
   const access = effective(p, a, s);
@@ -377,7 +390,7 @@ export async function manage(
         staged: store.status(vaultIdentity(config, a.subject)).connected,
         nativeSource: a.nativeFile ? 'file' : a.legacy ? 'existing' : 'vault',
         gatewayBound: !!s?.pin,
-        legacy: a.legacy && !s?.legacyDisabled,
+        legacy: a.legacy && !a.gatewayOnly && !s?.legacyDisabled,
         effective: active ? effective(p, a, s!) : { read: [], write: [] },
         allowed: p.writers.filter(
           (w) => a.areas.includes(w.area) && (!delegate || delegate.areas.includes(w.area)),
