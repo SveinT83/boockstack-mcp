@@ -35,9 +35,22 @@ export class Store {
     this.db.pragma('busy_timeout = 5000');
     this.db.exec(`CREATE TABLE IF NOT EXISTS credentials (
       identity TEXT PRIMARY KEY, encrypted TEXT NOT NULL, updated_at TEXT NOT NULL, version TEXT NOT NULL
-    ); CREATE TABLE IF NOT EXISTS sessions (
+    ); CREATE TABLE IF NOT EXISTS people (identity TEXT PRIMARY KEY,label TEXT NOT NULL,admin INTEGER NOT NULL DEFAULT 0); CREATE TABLE IF NOT EXISTS machine_access (subject TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY, encrypted TEXT NOT NULL, expires INTEGER NOT NULL
     );`);
+  }
+  assertDedicated(humanIssuer: string, machineIssuer: string, subject: string, tokenId: string) {
+    for (const row of this.db.prepare('SELECT identity,encrypted FROM credentials').all() as {
+      identity: string;
+      encrypted: string;
+    }[]) {
+      const [issuer, owner] = JSON.parse(row.identity);
+      if (issuer !== humanIssuer && !(issuer === machineIssuer && owner !== subject)) continue;
+      if (
+        this.vault.open<Credentials>(row.encrypted, 'bookstack:' + row.identity).tokenId === tokenId
+      )
+        throw new AppError('TOKEN_IN_USE', 'Tokenet brukes av en annen identitet.', 409);
+    }
   }
   save(p: Pick<Principal, 'issuer' | 'subject'>, credentials: Credentials, version: string): void {
     const key = identityKey(p);

@@ -6,7 +6,11 @@ import { Store, hash, identityKey } from './store.js';
 import { AppError, Log, publicError } from './errors.js';
 import { Config, READ_SCOPE, WRITE_SCOPE } from './config.js';
 
+import { machineSubject } from './machine.js';
+import { ScopedBooks } from './scoped.js';
+import { canManage, commandSchema, manage } from './access.js';
 export const WRITE_TOOLS = new Set([
+  'bookstack_machine_manage',
   'bookstack_create_page',
   'bookstack_update_page',
   'bookstack_create_container',
@@ -27,11 +31,12 @@ const contentNotice =
 export function createServer(
   config: Config,
   store: Store,
-  bookstack: BookStack,
+  api: BookStack,
   principal: Principal,
   correlationId: string,
   log: Log,
 ): McpServer {
+  const bookstack = principal.access ? new ScopedBooks(api, principal.access) : api;
   const setupUrl = `${config.publicOrigin}/setup`;
   const setupInstructions = [
     `Åpne ${setupUrl} og logg inn med samme personlige jobbkonto som i ChatGPT-tilkoblingen.`,
@@ -78,6 +83,13 @@ export function createServer(
         },
       },
       async (args): Promise<CallToolResult> => {
+        const input = args as { id?: number; kind?: string; parent?: { id: number; kind: string } };
+        const audit = {
+          actor: hash(identityKey(principal)).slice(0, 16),
+          agent: principal.machine ? principal.subject : undefined,
+          document: input.id ?? input.parent?.id,
+          kind: input.kind ?? input.parent?.kind,
+        };
         try {
           if (
             !principal.scopes.includes(READ_SCOPE) ||
@@ -95,7 +107,8 @@ export function createServer(
             tool,
             result: 'ok',
             correlationId,
-            actor: hash(identityKey(principal)).slice(0, 16),
+            ...audit,
+            document: (data as { id?: number })?.id ?? audit.document,
           });
           return {
             content: [
@@ -111,6 +124,7 @@ export function createServer(
             event: 'tool',
             tool,
             result: failure.code,
+            ...audit,
             upstreamStatus: failure.upstreamStatus,
             correlationId,
           });
@@ -247,6 +261,27 @@ export function createServer(
         ...(a.changelog ? { changelog: a.changelog } : {}),
       }),
   );
+
+  if (canManage(config, store, principal)) {
+    register(
+      'bookstack_machine_list',
+      'Vis maskintilganger',
+      'Vis godkjente maskiner og effektiv MCP-tilgang.',
+      z.object({ subject: machineSubject.optional() }).strict(),
+      false,
+      ({ subject }) =>
+        manage(config, store, api, principal, { action: 'list', subject }, log, correlationId),
+    );
+    register(
+      'bookstack_machine_manage',
+      'Forvalt maskintildelinger',
+      'Bruk revision fra maskinlisten. bind aktiverer lagret token som leser. reader erstatter felles lesing med targets. assign erstatter agentens ekstra read og skriverolle (area og targets). rotate krever ny LiteLLM keyHash. refresh henter nytt maskintoken fra lageret. revoke stopper tilgangen. Aldri send rå nøkler.',
+      commandSchema,
+      true,
+      (cmd) => manage(config, store, api, principal, cmd, log, correlationId),
+    );
+  }
+  if (principal.machine) return server;
   register(
     'bookstack_create_container',
     'Opprett bok eller kapittel',

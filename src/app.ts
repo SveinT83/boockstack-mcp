@@ -12,7 +12,18 @@ import { Store, hash } from './store.js';
 import { BookStack, credentialsSchema } from './bookstack.js';
 import { AppError, Log, logJson, publicError } from './errors.js';
 import { createServer, WRITE_TOOLS } from './tools.js';
-import { MACHINE_PATH, verifyMachine } from './machine.js';
+import {
+  initializePolicy,
+  authenticateMachine,
+  canManage,
+  manage,
+  people,
+  registerPerson,
+  setAdmin,
+  stageNative,
+} from './access.js';
+import { consolePage, formCommand } from './console.js';
+import { MACHINE_PATH } from './machine.js';
 import { escapeHtml as esc, page, stylesheet } from './html.js';
 
 const isMachinePath = (path: string): boolean =>
@@ -34,6 +45,7 @@ export function createApp(
   bookstack = new BookStack(config),
   log: Log = logJson,
 ) {
+  initializePolicy(config, store);
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustedProxies.length ? config.trustedProxies : false);
@@ -164,6 +176,7 @@ export function createApp(
         401,
       );
     const principal = await idp.callback(new URL(req.originalUrl, config.publicOrigin), attempt);
+    registerPerson(config, store, principal);
     const session = random();
     store.createSession(session, principal, random());
     res.cookie(sessionCookie, session, {
@@ -218,11 +231,77 @@ export function createApp(
       .send(
         page(
           'Min BookStack-nøkkel',
-          `<p class="notice">${status.connected ? 'Du har en lagret nøkkel. Den vises aldri her.' : 'Du har ikke lagret en personlig nøkkel ennå.'}</p>${guide(config)}<hr><h2>${status.connected ? 'Erstatt nøkkel' : 'Koble til nøkkel'}</h2><form method="post" action="/setup/key" autocomplete="off">${csrfInput}<label for="tokenId">Token ID</label><input id="tokenId" name="tokenId" type="password" required maxlength="255" autocomplete="off" spellcheck="false"><label for="tokenSecret">Token Secret</label><input id="tokenSecret" name="tokenSecret" type="password" required maxlength="255" autocomplete="new-password" spellcheck="false"><label><input type="checkbox" name="personal" value="yes" required> Jeg bekrefter at dette er min egen personlige BookStack-nøkkel.</label><small>Nøkkelen testes med et lesekall før den lagres kryptert. Token Secret sendes aldri til ChatGPT.</small><button type="submit">Test og lagre nøkkel</button></form>${status.connected ? `<hr><form method="post" action="/setup/key/delete">${csrfInput}<p>Fjern den lagrede kopien fra MCP-en. Selve tokenet i BookStack blir fortsatt gyldig.</p><button class="danger" type="submit">Fjern min lagrede nøkkel</button></form>` : ''}<hr><form method="post" action="/auth/logout">${csrfInput}<button type="submit">Logg ut av denne nettsiden</button></form>`,
+          `${canManage(config, store, session.principal) ? '<a href="/setup/machines">Administrer maskintilganger</a>' : ''}<p class="notice">${status.connected ? 'Du har en lagret nøkkel. Den vises aldri her.' : 'Du har ikke lagret en personlig nøkkel ennå.'}</p>${guide(config)}<hr><h2>${status.connected ? 'Erstatt nøkkel' : 'Koble til nøkkel'}</h2><form method="post" action="/setup/key" autocomplete="off">${csrfInput}<label for="tokenId">Token ID</label><input id="tokenId" name="tokenId" type="password" required maxlength="255" autocomplete="off" spellcheck="false"><label for="tokenSecret">Token Secret</label><input id="tokenSecret" name="tokenSecret" type="password" required maxlength="255" autocomplete="new-password" spellcheck="false"><label><input type="checkbox" name="personal" value="yes" required> Jeg bekrefter at dette er min egen personlige BookStack-nøkkel.</label><small>Nøkkelen testes med et lesekall før den lagres kryptert. Token Secret sendes aldri til ChatGPT.</small><button type="submit">Test og lagre nøkkel</button></form>${status.connected ? `<hr><form method="post" action="/setup/key/delete">${csrfInput}<p>Fjern den lagrede kopien fra MCP-en. Selve tokenet i BookStack blir fortsatt gyldig.</p><button class="danger" type="submit">Fjern min lagrede nøkkel</button></form>` : ''}<hr><form method="post" action="/auth/logout">${csrfInput}<button type="submit">Logg ut av denne nettsiden</button></form>`,
         ),
       );
   });
   const form = express.urlencoded({ extended: false, limit: '4kb', parameterLimit: 10 });
+  app.get('/setup/machines', requireSession, async (_req, res) => {
+    const { principal, csrf } = res.locals.session;
+    const data = await manage(
+      config,
+      store,
+      bookstack,
+      principal,
+      { action: 'list' },
+      log,
+      res.locals.correlationId,
+    );
+    res
+      .type('html')
+      .send(consolePage(data, csrf, data.delegated ? [] : people(config, store, principal)));
+  });
+  app.post('/setup/machine-token', formLimit, requireSession, form, csrf, async (req, res) => {
+    if (req.body.dedicated !== 'yes')
+      throw new AppError('CONFIRM_ACCOUNT', 'Bekreft maskinkonto.', 400);
+    await stageNative(
+      config,
+      store,
+      bookstack,
+      res.locals.session.principal,
+      req.body.subject,
+      { tokenId: req.body.tokenId, tokenSecret: req.body.tokenSecret },
+      log,
+      res.locals.correlationId,
+    );
+    res.redirect(303, '/setup/machines');
+  });
+  app.post('/setup/admin', formLimit, requireSession, form, csrf, (req, res) => {
+    setAdmin(
+      config,
+      store,
+      res.locals.session.principal,
+      req.body.subject,
+      req.body.admin === 'yes',
+      log,
+      res.locals.correlationId,
+    );
+    res.redirect(303, '/setup/machines');
+  });
+  app.post('/setup/machines', formLimit, requireSession, form, csrf, async (req, res) => {
+    await manage(
+      config,
+      store,
+      bookstack,
+      res.locals.session.principal,
+      formCommand(req.body),
+      log,
+      res.locals.correlationId,
+    );
+    res.redirect(303, '/setup/machines');
+  });
+  app.post('/api/machines', mcpLimit, express.json({ limit: '32kb' }), async (req, res) => {
+    if (req.headers.origin && req.headers.origin !== config.publicOrigin)
+      throw new AppError('ORIGIN_REJECTED', 'Ugyldig origin.', 403);
+    if (!/^Bearer [A-Za-z0-9._~-]+$/.test(req.headers.authorization ?? ''))
+      throw new AppError('MCP_LOGIN_REQUIRED', 'Innlogging kreves.', 401);
+    const actor = await idp.verify(req.headers.authorization!.slice(7));
+    if (req.body?.action !== 'list' && !actor.scopes.includes(WRITE_SCOPE))
+      throw new AppError('MCP_WRITE_SCOPE_REQUIRED', 'Mangler skrivetilgang.', 403);
+    res.json(
+      await manage(config, store, bookstack, actor, req.body, log, res.locals.correlationId),
+    );
+  });
   app.post('/setup/key', formLimit, requireSession, form, csrf, async (req, res) => {
     if (req.body.personal !== 'yes')
       throw new AppError('PERSONAL_CONFIRMATION_REQUIRED', 'Bekreft at nøkkelen er din egen.', 400);
@@ -286,7 +365,7 @@ export function createApp(
       }),
   });
   app.all(
-    config.machineGrantsFile ? ['/mcp', MACHINE_PATH] : '/mcp',
+    config.machineGrantsFile || config.machinePolicyFile ? ['/mcp', MACHINE_PATH] : '/mcp',
     mcpLimit,
     async (req, res, next) => {
       const origin = req.headers.origin;
@@ -308,7 +387,7 @@ export function createApp(
         );
       const token = authorization.slice(7);
       res.locals.principal = isMachinePath(req.path)
-        ? verifyMachine(config, token)
+        ? await authenticateMachine(config, store, token)
         : await idp.verify(token);
       next();
     },
@@ -349,6 +428,11 @@ export function createApp(
     log({
       event: 'error',
       code: failure.code,
+      agent: res.locals.principal?.machine ? res.locals.principal.subject : undefined,
+      tool: WRITE_TOOLS.has(req.body?.params?.name) ? req.body.params.name : undefined,
+      document: Number.isSafeInteger(req.body?.params?.arguments?.id)
+        ? req.body.params.arguments.id
+        : undefined,
       correlationId,
       upstreamStatus: failure.upstreamStatus,
     });

@@ -17,6 +17,7 @@ export const configSchema = z
     webClientSecretFile: z.string().min(1),
     keyringFile: z.string().min(1),
     databasePath: z.string().min(1),
+    machinePolicyFile: z.string().startsWith('/').optional(),
     machineGrantsFile: z.string().min(1).optional(),
     host: z.string().default('127.0.0.1'),
     port: z.number().int().min(1).max(65535).default(8110),
@@ -67,6 +68,7 @@ export function parseConfig(input: unknown): Config {
     if (!isAbsolute(config[name])) throw new Error(`${name} må være en absolutt filsti.`);
   }
   const files = [config.keyringFile, config.webClientSecretFile, config.databasePath];
+  if (config.machinePolicyFile) files.push(config.machinePolicyFile);
   if (config.machineGrantsFile) {
     if (!isAbsolute(config.machineGrantsFile))
       throw new Error('machineGrantsFile må være en absolutt filsti.');

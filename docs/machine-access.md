@@ -1,0 +1,133 @@
+# BookStack machine access
+
+The personal plugin and the web login use Keycloak. The shared personal client
+`litellm-internal-mcp` requires `openid bookstack:read`, an exact resource
+audience and `litellm-read` on `bookstack-mcp-api`. Writing also requires
+`bookstack:write` and `litellm-write`. No client-credentials grant is assumed.
+Personal tokens never authenticate on the machine route.
+
+## One-time installation
+
+Set `machinePolicyFile` to a separate absolute private JSON file (0400/0600).
+Keep `machineGrantsFile` during migration. The service checks the policy on
+startup and on each request. Removing the policy after adoption disables
+machine login. Back up the database, keyring, policy and original grants together.
+Do not restore an older verifier with live grants after revocations.
+
+Example with fictitious identifiers (replace the public verification key and
+the SHA-256 fingerprint before use)
+
+```json
+{
+  "admins": ["verified-keycloak-subject"],
+  "gateway": {
+    "issuer": "https://gateway.example.org",
+    "publicKey": "Ed25519 verification key in SPKI PEM format",
+    "serverId": "9c208ce8-c66c-46bc-a409-e9bb097c610f"
+  },
+  "reader": [{ "book": 1 }],
+  "writers": [{ "area": "operations", "scope": [{ "book": 2, "chapter": 3 }] }],
+  "agents": [
+    {
+      "subject": "worker",
+      "userId": "pc-td-68361701-eca0-4a4b-8ec7-bb67b204b396",
+      "initialPin": "SHA-256 fingerprint from LiteLLM",
+      "areas": ["operations"],
+      "expiresAt": "2027-12-31T23:00:00Z"
+    }
+  ]
+}
+```
+
+The trusted inventory maps one LiteLLM user to one machine subject. Register new
+identities here during onboarding. A flexible worker (`flexible: true`) can be
+assigned explicit read and named write scopes by a manager within native rights.
+A fixed worker uses the listed areas as ceilings. A manager requires
+`manager: true`, `shared: false` and a verified signed gateway identity.
+Managers cannot target managers or legacy subjects or edit human administrators.
+The initial administrator list is protected. Only interactive web administrators
+can select more registered humans under **Administratorer via Keycloak**.
+Names are display labels. Authorization uses the verified issuer and subject.
+Two clients using the same personal identity have the same rights and audit actor.
+
+Keep each earlier subject with `legacy: true`, its exact expiry and the first
+area matching approved existing writes. The original grant file and encrypted
+credential stay in place. Original bearer keys never authorize management.
+Rotation to a signed-only binding retires the legacy key. Revocation takes
+precedence over both paths. A pre-policy installation retains native-only
+scope enforcement for old keys until migration.
+
+## LiteLLM integration
+
+Use one registered HTTPS server with auth type `authorization`, no static
+credentials and a separate virtual key and object permission per agent.
+In LiteLLM 1.103.2, run `python3 gateway/patch.py SOURCE SETTINGS CANDIDATE`
+against the installed mcp_server_manager.py. Review the resulting diff, test the
+candidate in the gateway image, keep an exact backup and load the candidate at
+the same path. SETTINGS contains only issuer, audience (full machine endpoint),
+server_id and signing_file (absolute private Ed25519 PEM path inside LiteLLM).
+The private key stays on the gateway. Pin the public key in machine policy.
+Recheck this integration on every gateway upgrade. It replaces caller overrides
+only on that server. The gateway checks the current key owner, expiry, block
+and server grant before signing a 30-second assertion. MCP requires its exact
+issuer, audience, server ID, registered subject and key fingerprint. Do not
+expose the assertion to the calling model or put it in logs.
+
+Restrict worker tools to status, search, browse, read and the two page operations.
+The gateway can further restrict this list. Managers also need the two management
+tools. Clients must use their own LiteLLM key and the selected MCP alias.
+A direct PaperClip connection using a server-wide credential does not satisfy
+the per-agent requirement.
+
+## Operator workflow
+
+1. Create an isolated native account with Access System API and only its required
+   content rights. Avoid a global Viewer or Admin role. The installed v26.09.2
+   [API routes](https://github.com/BookStackApp/BookStack/blob/v26.09.2/routes/api.php)
+   support users, roles and content permissions. Token creation is a
+   [web operation](https://github.com/BookStackApp/BookStack/blob/v26.09.2/routes/web.php).
+   Create a token in BookStack, verify its owner, rights and expiry manually.
+   The system endpoint verifies API access and version only.
+2. Sign in at /setup and open **Administrer maskintilganger**. Select the
+   matching worker. Enter the dedicated token only in the protected vault form.
+   Alternatively configure a private per-agent nativeFile with tokenId and
+   tokenSecret. These values never belong in tool arguments or policy.
+3. List and bind the worker. This validates the staged credential again and
+   places an encrypted copy in the separate machine namespace. Binding defaults
+   to reader. Adding a staged credential alone does not activate it.
+4. Set the common reader scope, then assign write roles as needed. Verify actual
+   access with the intended agent. Scope metadata is the MCP ceiling. Native
+   visibility and write permissions still apply to every BookStack request.
+5. For rotation, deliver the new LiteLLM key to the agent through existing
+   gateway key management. Switch the MCP pin using the new key hash, verify
+   an actual call, then retire the previous LiteLLM key. For a native replacement,
+   stage a new token and refresh before retiring the old token in BookStack.
+   MCP revocation stops new requests here, including unexpired assertions.
+   It does not delete keys in the other systems or cancel in-flight writes.
+
+## Management interface
+
+POST /api/machines accepts a personal resource bearer token and a JSON command.
+The MCP tools are bookstack_machine_list and bookstack_machine_manage.
+The console, API and tools use the same management function. A mutation needs
+the current revision. After a conflict or uncertain outcome, list before retrying.
+Results omit keys and fingerprints.
+
+| Action  | Inputs in addition to action                                                                           |
+| ------- | ------------------------------------------------------------------------------------------------------ |
+| list    | optional subject                                                                                       |
+| reader  | shared revision as revision, targets replacing the common read list                                    |
+| bind    | subject, revision, keyHash if no initial pin or after revocation                                       |
+| assign  | subject, revision, optional area and targets, optional extra read list named read for flexible workers |
+| rotate  | subject, revision, keyHash from the newly delivered LiteLLM key                                        |
+| refresh | subject, revision                                                                                      |
+| revoke  | subject, revision                                                                                      |
+
+A scope specifies book and optionally chapter, or page for read only.
+Omitting area removes writing. An empty common read list permits no common
+content. Book and chapter labels do not grant access. Listing and search
+filter each upstream page, so an empty result can precede later matches.
+Machine responses omit global totals, nested previews, rendered includes and
+unrelated relations. Shelf access, container mutation, moving pages, deletion
+and BookStack administration are unavailable to workers. Native page updates
+lack atomic conditional writes. Reconcile an unknown outcome before retrying.

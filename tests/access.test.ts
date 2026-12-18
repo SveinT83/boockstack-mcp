@@ -1,0 +1,298 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPair, exportSPKI, SignJWT } from 'jose';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID, randomBytes } from 'node:crypto';
+import { config, fixture, token, alice, bob, bobKey, aliceKey } from './helpers.js';
+import { hash } from '../src/store.js';
+import { machineIdentity, MACHINE_PATH } from '../src/machine.js';
+import { registerPerson } from '../src/access.js';
+
+function decode(res: any) {
+  const body = res.body?.result
+    ? res.body
+    : JSON.parse(
+        res.text
+          .split('\n')
+          .find((s: string) => s.startsWith('data: '))
+          .slice(6),
+      );
+  return JSON.parse(body.result.content[0].text);
+}
+async function accessSetup(t: any) {
+  const dir = mkdtempSync(join(tmpdir(), 'machine-test-'));
+  const machinePolicyFile = join(dir, 'policy'),
+    machineGrantsFile = join(dir, 'grants');
+  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+  const gateway = {
+    issuer: 'https://gateway.example.org',
+    publicKey: await exportSPKI(publicKey),
+    serverId: randomUUID(),
+  };
+  const userId = 'pc-td-' + randomUUID(),
+    managerId = 'pc-td-' + randomUUID(),
+    pin = hash('virtual'),
+    expiresAt = new Date(Date.now() + 600000).toISOString();
+  const subject = 'agent',
+    old = 'bs_agent_' + randomBytes(32).toString('base64url');
+  const p = {
+    admins: ['alice'],
+    gateway,
+    agents: [
+      { subject, userId, flexible: true, initialPin: pin, expiresAt },
+      {
+        subject: 'ceo',
+        userId: managerId,
+        initialPin: hash('ceo'),
+        manager: true,
+        shared: false,
+        legacy: true,
+        expiresAt,
+        areas: ['historical'],
+      },
+    ],
+    reader: [{ book: 1029, page: 1030 }],
+    writers: [{ area: 'historical', scope: [{ book: 90 }] }],
+  };
+  writeFileSync(machinePolicyFile, JSON.stringify(p), { mode: 0o600 });
+  writeFileSync(
+    machineGrantsFile,
+    JSON.stringify([{ subject: 'ceo', tokenSha256: hash(old), expiresAt, allowWrite: true }]),
+    { mode: 0o600 },
+  );
+  const calls: string[] = [];
+  const pages = [
+    { id: 1030, book_id: 1029, chapter_id: 0, markdown: 'A', html: 'do not leak rendered include' },
+    { id: 1031, book_id: 1029, chapter_id: 0, name: 'hidden' },
+    { id: 22, book_id: 3, chapter_id: 7, markdown: 'draft' },
+    { id: 23, book_id: 4, chapter_id: 8, name: 'hidden' },
+    { id: 24, book_id: 3, chapter_id: 8, name: 'hidden' },
+  ];
+  const f = fixture(
+    async (url, init) => {
+      const path = new URL(String(url)).pathname.replace('/api/', '');
+      calls.push(init!.method + ' ' + path);
+      if (path === 'system') return Response.json({ version: 'v26.09.2' });
+      if (path === 'chapters/7') return Response.json({ id: 7, book_id: 3 });
+      if (path === 'chapters/8') return Response.json({ id: 8, book_id: 4 });
+      if (path === 'pages' && init?.method === 'POST') return Response.json(pages[2]);
+      if (path === 'pages' || path === 'search')
+        return Response.json({
+          total: 99,
+          data: pages.map((x) => ({
+            ...x,
+            type: 'page',
+            chapter_id: path === 'search' ? undefined : x.chapter_id,
+            preview_html: 'hidden',
+          })),
+        });
+      if (path === 'pages/99') return Response.json({}, { status: 403 });
+      return Response.json(pages.find((x) => path === 'pages/' + x.id) ?? {});
+    },
+    { ...config, machinePolicyFile, machineGrantsFile },
+  );
+  f.store.save(alice, aliceKey, 'v26.09.2');
+  t.after(async () => {
+    await f.close();
+    rmSync(dir, { recursive: true });
+  });
+  const jwt = (sub = userId, key_hash = pin, claims = {}) =>
+    new SignJWT({ server: gateway.serverId, key_hash, ...claims })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'bookstack-machine+jwt' })
+      .setSubject(sub)
+      .setIssuer(gateway.issuer)
+      .setAudience(config.publicOrigin + MACHINE_PATH)
+      .setJti(randomUUID())
+      .setIssuedAt()
+      .setExpirationTime('30s')
+      .sign(privateKey);
+  const machine = async (name: string, args: any, bearer?: string) =>
+    f
+      .http()
+      .post(MACHINE_PATH)
+      .set('Host', f.host)
+      .set('Accept', 'application/json, text/event-stream')
+      .set('MCP-Protocol-Version', '2025-11-25')
+      .set('Authorization', 'Bearer ' + (bearer ?? (await jwt())))
+      .send({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'bookstack_' + name, arguments: args },
+      });
+  const api = async (cmd: any, user = 'alice') =>
+    f
+      .http()
+      .post('/api/machines')
+      .set('Host', f.host)
+      .set('Authorization', 'Bearer ' + (await token(user)))
+      .send(cmd);
+  const { session, csrf, setup } = await f.login();
+  const post = (path: string, params: any) =>
+    f
+      .http()
+      .post('/setup/' + path)
+      .set('Host', f.host)
+      .set('Cookie', session)
+      .set('Origin', config.publicOrigin)
+      .type('form')
+      .send({ csrf, ...params });
+  const stage = () => post('machine-token', { subject, ...bobKey, dedicated: 'yes' });
+  return {
+    f,
+    calls,
+    api,
+    machine,
+    jwt,
+    userId,
+    pin,
+    managerId,
+    subject,
+    old,
+    post,
+    stage,
+    session,
+    setup,
+  };
+}
+test('TRN-3: actual MCP transport with signed fixture, isolated native mock and immediate revocation', async (t) => {
+  const { f, calls, api, machine, jwt, userId, pin, subject, stage } = await accessSetup(t);
+  const bind = { action: 'bind', subject, revision: 0 };
+  assert.equal((await api(bind)).status, 409);
+  assert.equal((await stage()).status, 303);
+  assert.equal((await api(bind)).body.agents[0].role, 'reader');
+  assert.equal((await api(bind)).status, 409);
+  const read = (id: number, key?: string) => machine('read', { kind: 'pages', id }, key);
+  const signed = await jwt();
+  assert.equal(decode(await read(1030, signed)).data.markdown, 'A');
+  assert.equal(decode(await read(1031)).code, 'DOCUMENT_DENIED');
+  assert.equal(decode(await read(99)).code, 'BOOKSTACK_PERMISSION_DENIED');
+  for (const key of [
+    await jwt(userId, hash('wrong')),
+    await jwt('pc-td-' + randomUUID()),
+    await jwt(userId, pin, { server: randomUUID() }),
+    await token(),
+  ])
+    assert.equal((await read(1030, key)).status, 401);
+  const create = {
+    parent: { kind: 'chapter', id: 7 },
+    format: 'markdown',
+    content: 'test',
+    name: 'synthetic',
+  };
+  assert.equal((await machine('create_page', create)).status, 403);
+  const grant = {
+    subject,
+    revision: 1,
+    action: 'assign',
+    area: 'ops',
+    targets: [{ book: 3, chapter: 7 }],
+  };
+  assert.equal((await api({ ...grant, targets: [{ book: 3, page: 22 }] })).status, 403);
+  assert.equal((await api(grant)).status, 200);
+  assert.equal(decode(await machine('create_page', create)).data.id, 22);
+  assert.equal(decode(await machine('update_page', { id: 22, name: 'changed' })).data.id, 22);
+  for (const id of [23, 24]) {
+    assert.equal(decode(await read(id)).code, 'DOCUMENT_DENIED');
+    assert.equal(decode(await machine('update_page', { id, name: 'no' })).code, 'DOCUMENT_DENIED');
+  }
+  assert.equal(
+    decode(await machine('create_page', { ...create, parent: { kind: 'chapter', id: 8 } })).code,
+    'DOCUMENT_DENIED',
+  );
+  assert.deepEqual(
+    calls.filter((x) => /^(PUT|POST)/.test(x)),
+    ['POST pages', 'PUT pages/22'],
+  );
+  for (const r of [
+    await machine('browse', { kind: 'pages' }),
+    await machine('search', { query: 'test' }),
+  ]) {
+    assert.deepEqual(
+      decode(r).data.data.map((x: any) => x.id),
+      [1030, 22],
+    );
+    assert(!r.text.includes('hidden'));
+    assert(!r.text.includes('total'));
+  }
+  const next = hash('next');
+  assert.equal((await api({ subject, action: 'rotate', revision: 2, keyHash: next })).status, 200);
+  assert.equal((await read(1030, signed)).status, 401);
+  const rotated = await jwt(userId, next);
+  assert.equal(decode(await read(1030, rotated)).data.id, 1030);
+  const revoke = await f.call(
+    'bookstack_machine_manage',
+    { action: 'revoke', subject, revision: 3 },
+    await token(),
+  );
+  assert.equal(decode(revoke).data.agents[0].active, false);
+  const before = calls.length;
+  assert.equal((await read(1030, rotated)).status, 401);
+  assert.equal(calls.length, before);
+  for (const secret of [pin, bobKey.tokenSecret, next, signed])
+    assert(!JSON.stringify([f.records, (await api({ action: 'list' })).body]).includes(secret));
+  assert(
+    f.records.some(
+      (r) => r.agent === subject && r.document === 23 && r.result === 'DOCUMENT_DENIED',
+    ),
+  );
+});
+test('administrator enrollment is web-only, CSRF protected and rechecked on every call', async (t) => {
+  const { api, f, post, session, setup, subject } = await accessSetup(t);
+  registerPerson(config, f.store, bob);
+  const list = { action: 'list' };
+  assert.match(setup.text, /setup\/machines/);
+  assert.equal((await api(list, 'bob')).status, 403);
+  assert.equal((await post('admin', { subject: 'bob', admin: 'yes', csrf: 'bad' })).status, 403);
+  const admin = (enabled: boolean) =>
+    post('admin', { subject: 'bob', admin: enabled ? 'yes' : '' });
+  assert.equal((await admin(true)).status, 403);
+  registerPerson({ ...config, machinePolicyFile: 'configured' }, f.store, bob);
+  assert.equal((await admin(true)).status, 303);
+  assert.equal((await api(list, 'bob')).status, 200);
+  assert.equal((await admin(false)).status, 303);
+  assert.equal((await api(list, 'bob')).status, 403);
+  assert.equal(
+    (await post('machine-token', { subject, ...aliceKey, dedicated: 'yes' })).status,
+    409,
+  );
+  assert.equal(
+    (await post('machines', { action: 'reader', revision: 0, targets: '2/3, 1029#1030' })).status,
+    303,
+  );
+  assert.deepEqual((await api(list)).body.reader, [
+    { book: 2, chapter: 3 },
+    { book: 1029, page: 1030 },
+  ]);
+  const screen = await f.http().get('/setup/machines').set('Host', f.host).set('Cookie', session);
+  assert.match(screen.text, /Administratorer via Keycloak/);
+  assert(!screen.text.includes(aliceKey.tokenSecret));
+});
+test('legacy credentials stay separate; signed manager may bind others but cannot grant itself or create admins', async (t) => {
+  const { api, f, machine, managerId, old, jwt, subject, stage } = await accessSetup(t);
+  const key = await jwt(managerId, hash('ceo'));
+  assert.equal(decode(await machine('connection_status', {}, old)).data.connected, false);
+  f.store.save(
+    machineIdentity(config, 'ceo'),
+    { tokenId: 'Dedicated123', tokenSecret: 'MachineOnly123' },
+    'v26.09.2',
+  );
+  assert.equal(decode(await machine('connection_status', {}, old)).data.connected, true);
+  assert.equal(decode(await machine('machine_list', {}, key)).data.agents.length, 1);
+  assert.equal(
+    decode(await machine('machine_manage', { subject: 'ceo', action: 'revoke', revision: 0 }, key))
+      .code,
+    'MACHINE_DENIED',
+  );
+  assert.equal((await api({ action: 'admin', subject })).status, 400);
+  await stage();
+  assert.equal(
+    decode(await machine('machine_manage', { subject, action: 'bind', revision: 0 }, key)).data
+      .agents[0].active,
+    true,
+  );
+  assert.equal((await api({ action: 'revoke', subject: 'ceo', revision: 0 })).status, 200);
+  for (const k of [old, key]) assert.equal((await machine('connection_status', {}, k)).status, 401);
+});

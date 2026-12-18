@@ -16,6 +16,9 @@ export interface Principal {
   scopes: string[];
   expiresAt: number;
   machine?: true;
+  manager?: boolean;
+  label?: string;
+  access?: import('./access.js').Access;
 }
 export interface LoginAttempt {
   state: string;
@@ -163,7 +166,13 @@ export async function createIdentityProvider(config: Config): Promise<IdentityPr
         const principal = await verifier.verify(tokens.access_token);
         if (!claims || claims.iss !== principal.issuer || claims.sub !== principal.subject)
           throw new Error('Identity mismatch');
-        return principal;
+        return {
+          ...principal,
+          label:
+            typeof claims.preferred_username === 'string'
+              ? claims.preferred_username
+              : principal.subject,
+        };
       } catch {
         throw new AppError(
           'MCP_LOGIN_FAILED',

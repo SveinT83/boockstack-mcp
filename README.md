@@ -69,7 +69,14 @@ Stored BookStack keys are bound to the exact validated `(issuer, subject)` pair.
 
 **Ordinary OIDC login is not sufficient for ChatGPT MCP authorization.** Keycloak must also satisfy MCP client registration, discovery, resource binding, PKCE, scopes, and refresh requirements. Its current documentation labels resource indicators and CIMD experimental. Review the installed Keycloak version and the [concrete deployment checklist](docs/production-checklist.md) before changing a shared identity service. This repository does not assume these features are already enabled.
 
-## Direct access for agent services
+## Managed agent access
+
+See [machine access](docs/machine-access.md) for the LiteLLM signer,
+Keycloak administrator enrollment, native token vault and scoped grants.
+Machine users can only create and update pages in their assigned write areas.
+Human administrators manage assignments at `/setup/machines`.
+
+## Legacy direct access for agent services
 
 Enable the dedicated `/mcp/machine` endpoint only by configuring
 `machineGrantsFile` to an absolute path readable by the service on its private
@@ -90,7 +97,7 @@ Supply `{"tokenId":"…","tokenSecret":"…"}` through protected standard input.
 The command validates the native token and writes it to the same encrypted
 credential store used by the application. Never provide credentials as
 command-line arguments or commit them. BookStack applies the account's
-native content restrictions. The machine endpoint uses the same tools,
+native content restrictions. The machine endpoint uses the same
 origin checks and rate limiter as the existing personal OAuth endpoint.
 
 ## Personal BookStack tokens
