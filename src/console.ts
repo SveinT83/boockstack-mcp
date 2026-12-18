@@ -6,6 +6,17 @@ function format(scopes: Scope[]) {
     .map((t) => t.book + (t.chapter ? '/' + t.chapter : t.page ? '#' + t.page : ''))
     .join(', ');
 }
+function accountFields(account?: string, accountId?: number) {
+  return `<div class="pair"><label>BookStack-konto (valgfritt)<input name="account" maxlength="100" autocomplete="off" value="${esc(account ?? '')}"></label>
+  <label>Bruker-ID i BookStack (valgfritt)<input name="accountId" type="number" min="1" value="${accountId ?? ''}" ${accountId ? 'readonly' : ''}></label></div>
+  <small>Du kan la begge feltene stå tomme. Opplysningene brukes til å kjenne igjen kontoen og oppdage dobbeltregistrering.</small>`;
+}
+function accountText(p: { account?: string; accountId?: number }) {
+  return (
+    [p.account, p.accountId ? '#' + p.accountId : undefined].filter(Boolean).join(' ') ||
+    'Ikke oppgitt'
+  );
+}
 export function consolePage(
   view: Awaited<ReturnType<typeof manage>>,
   csrf: string,
@@ -57,7 +68,7 @@ export function consolePage(
     <label>Bøker og kapitler (valgfritt)<input name="ceiling" placeholder="For eksempel 12, 20/45"></label>
     <label><input type="checkbox" name="native" value="yes"> Bruk BookStack-kontoens rettigheter uten ekstra avgrensning</label>
     <small>Huk av når feltet over er tomt. Valgt tilgang gjelder da overalt der kontoen har rettigheter i BookStack, også etter fremtidige endringer.</small>
-    <div class="pair"><label>BookStack-konto<input name="account" required maxlength="100" autocomplete="off"></label><label>Bruker-ID i BookStack<input name="accountId" required type="number" min="1"></label></div>
+    ${accountFields()}
     ${dateInput()}
     <div class="pair"><label>Token ID<input type="password" name="tokenId" required autocomplete="off"></label>
     <label>Token Secret<input type="password" name="tokenSecret" required autocomplete="new-password"></label></div>
@@ -81,7 +92,7 @@ export function consolePage(
             .join('');
           return `<details id="${esc(p.id)}" ${p.id === openKey ? 'open' : ''}><summary>${!p.connection.connected ? 'Utkast · ' : ''}${esc(p.label)} · ${accessText(p.mode)} · ${status} · ${p.members.length} tildelt</summary>
       <p>${expiry(p)}<br>Omfang · ${esc(format(p.targets)) || (p.nativeRead || p.nativeWrite ? nativeLabel : 'Ikke valgt')}</p>
-      <p>BookStack-konto <strong>${esc(p.account ?? 'Ikke registrert')}</strong> ${p.accountId ? '#' + p.accountId : ''}<br>
+      <p>BookStack-konto <strong>${esc(accountText(p))}</strong><br>
       Profil ${esc(p.id)} · revisjon ${p.revision}<br>Godkjent ramme · ${p.nativeRead || p.nativeWrite ? nativeLabel : esc(format(p.ceiling ?? [])) || 'Ikke angitt'}<br>
       Tildelt · ${names || 'Ingen'}</p>
       ${p.owner ? '<p>Fast eier · ' + esc(p.owner) + '</p>' : ''}
@@ -113,7 +124,7 @@ export function consolePage(
             const unavailable =
               !a.profileEligible || p.expired || (p.owner && p.owner !== a.subject);
             return `<label class="choice"><input type="checkbox" name="keys" value="${esc(p.id)}" ${assigned ? 'checked' : unavailable ? 'disabled' : ''}> ${esc(p.label)} · ${accessText(p.mode)}
-          <small>${esc(p.account ?? p.id)} · ${statusOf(p)} · ${expiry(p)}${p.owner && p.owner !== a.subject ? ' · Låst til annen maskin' : ''}</small></label>`;
+          <small>${esc(p.account || p.accountId ? accountText(p) : p.id)} · ${statusOf(p)} · ${expiry(p)}${p.owner && p.owner !== a.subject ? ' · Låst til annen maskin' : ''}</small></label>`;
           })
           .join('');
         const assigned = registered
@@ -262,7 +273,7 @@ export function previewPage(
   return page(
     title,
     `<a href="/setup/machines">Avbryt og gå tilbake</a>
-  ${byMachine ? '<h2>' + esc(names.get(plan.profile) ?? plan.profile) + '</h2><p>' + esc(plan.profile) + '</p>' : `<h2>${esc(p.label)} · ${esc(p.id)}</h2><p>${esc(p.account ?? 'Konto må bekreftes')} · ${p.mode === 'writer' ? 'Skriving for én maskin' : 'Lesing'} · ${esc(format(p.targets)) || (p.nativeRead ? 'Lesekontoens rettigheter i BookStack' : p.nativeWrite ? 'Kontoens rettigheter i BookStack' : 'Ingen bøker eller kapitler angitt')}</p>`}
+  ${byMachine ? '<h2>' + esc(names.get(plan.profile) ?? plan.profile) + '</h2><p>' + esc(plan.profile) + '</p>' : `<h2>${esc(p.label)} · ${esc(p.id)}</h2><p>BookStack-konto · ${esc(accountText(p))} · ${p.mode === 'writer' ? 'Skriving for én maskin' : 'Lesing'} · ${esc(format(p.targets)) || (p.nativeRead ? 'Lesekontoens rettigheter i BookStack' : p.nativeWrite ? 'Kontoens rettigheter i BookStack' : 'Ingen bøker eller kapitler angitt')}</p>`}
   ${byMachine || plan.intent === 'assign' ? '<h3>Legges til</h3>' + items(plan.added) + '<h3>Fjernes</h3>' + items(plan.removed) + '<h3>Tildelt etter lagring</h3>' + items(plan.members) : '<h3>Berørte maskiner</h3>' + items(plan.affected)}
   ${plan.intent === 'remove' ? '<p class="notice">Dette fjerner nøkkelen og alle dens tildelinger fra MCP. Tilbakekall også tokenet i BookStack. Profilen beholdes deaktivert.</p>' : ''}
   <form method="post" action="/setup/${native ? 'profile-token' : 'machines'}">
@@ -270,8 +281,7 @@ export function previewPage(
   ${
     native
       ? `<p>Kontroller kontoen og rettighetene manuelt. API-testen bekrefter bare API-tilgang. Rammen må dekke det aktive området.</p>
-  <label>BookStack-konto<input name="account" required value="${esc(p.account ?? '')}"></label>
-  <label>Bruker-ID i BookStack<input name="accountId" type="number" min="1" required value="${p.accountId ?? ''}" ${p.accountId ? 'readonly' : ''}></label>
+  ${accountFields(p.account, p.accountId)}
   ${p.mode === 'reader' ? '<label><input type="checkbox" name="nativeRead" value="yes"> Bruk lesekontoens rettigheter i BookStack</label><small>La «Godkjent ramme» stå tomt når du velger dette. Uten angitte bøker og kapitler kan valgte agenter lese alt denne kontoen kan lese, også etter senere rettighetsendringer i BookStack. Dette gir aldri skrivetilgang.</small>' : '<label><input type="checkbox" name="nativeWrite" value="yes"> Bruk kontoens lese- og skriverettigheter i BookStack med tom ramme. Kun oppretting og oppdatering av sider er tillatt.</label>'}
   ${dateInput(plan.intent === 'rotate' ? undefined : p.expiresOn)}
   <label>Godkjent ramme (valgfritt ved bruk av BookStack-rettigheter)<input name="ceiling"  value="${esc(format(p.ceiling ?? p.targets))}"></label>

@@ -277,7 +277,10 @@ export function createApp(
           req.body.create === 'yes' ? { label: req.body.label, mode: req.body.mode } : undefined,
         expiresOn: req.body.expiresOn || undefined,
         account: req.body.account,
-        accountId: Number(req.body.accountId),
+        accountId:
+          typeof req.body.accountId === 'string' && /^\d+$/.test(req.body.accountId.trim())
+            ? Number(req.body.accountId)
+            : req.body.accountId,
         dedicated: true,
         ceiling: parseScopes(req.body.ceiling),
         nativeRead:

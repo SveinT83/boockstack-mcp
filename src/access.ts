@@ -945,6 +945,10 @@ export async function stageNative(
   });
 }
 
+function omitBlank(value: unknown) {
+  return value === null || (typeof value === 'string' && !value.trim()) ? undefined : value;
+}
+
 // Native credentials never enter the MCP command schema.
 export async function stageProfile(
   config: Config,
@@ -965,8 +969,8 @@ export async function stageProfile(
         .optional(),
       expiresOn: z.iso.date().optional(),
       nativeWrite: z.boolean().default(false),
-      account: z.string().trim().min(1).max(100),
-      accountId: id,
+      account: z.preprocess(omitBlank, z.string().trim().min(1).max(100).optional()),
+      accountId: z.preprocess(omitBlank, id.optional()),
       dedicated: z.literal(true),
       ceiling: scopes.default([]),
       nativeRead: z.boolean().default(false),
@@ -1024,12 +1028,17 @@ export async function stageProfile(
       if (draft && all.length >= 500) throw denied();
       const old = draft ?? all.find((v) => v.id === plan.profile);
       if (!old || old.revision !== plan.revision) throw stale();
+      // An omitted field preserves existing metadata on rotation. Two unknown
+      // values say nothing about whether the underlying accounts are the same.
+      const name = account ?? old.account;
+      const userId = accountId ?? old.accountId;
       if (
-        (old.accountId && old.accountId !== accountId) ||
+        (old.accountId !== undefined && old.accountId !== userId) ||
         all.some(
           (p) =>
             p.id !== old.id &&
-            (p.accountId === accountId || p.account?.toLowerCase() === account.toLowerCase()),
+            ((userId !== undefined && p.accountId === userId) ||
+              (name !== undefined && p.account?.toLowerCase() === name.toLowerCase())),
         )
       )
         throw new AppError('ACCOUNT_IN_USE', 'Velg en egen BookStack-konto for nøkkelen.', 409);
@@ -1038,8 +1047,8 @@ export async function stageProfile(
         throw new AppError('NEW_TOKEN_REQUIRED', 'Rotasjon krever et nytt token.', 409);
       saveProfile(store, {
         ...old,
-        account,
-        accountId,
+        account: name,
+        accountId: userId,
         ceiling,
         nativeRead,
         nativeWrite,

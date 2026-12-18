@@ -892,3 +892,130 @@ test('machine console resumes after Keycloak login and opens new key form', asyn
   assert.match(page.text, /name="expiresOn" type="date"/);
   assert.match(page.text, /option value="writer">Lesing og skriving/);
 });
+
+test('optional account fields in new and existing key forms support blank reader and writer registrations', async (t) => {
+  const { api, post, f, session, subject } = await accessSetup(t, true, true);
+  const html = (await f.http().get('/setup/machines').set('Host', f.host).set('Cookie', session))
+    .text;
+  const check = (page: string) => {
+    for (const field of ['account', 'accountId']) {
+      const tag = page.match(new RegExp('<input name="' + field + '"[^>]*>'))?.[0];
+      assert(tag && !tag.includes('required'));
+    }
+  };
+  check(html);
+  const form = {
+    create: 'yes',
+    label: 'Reader',
+    mode: 'reader',
+    dedicated: 'yes',
+    ceiling: '3',
+    account: '   ',
+    accountId: '',
+    ...bobKey,
+  };
+  assert.equal((await post('profile-token', form)).status, 303);
+  const plan = await post('machines', {
+    action: 'key_preview',
+    intent: 'register',
+    profile: reader,
+    revision: 1,
+  });
+  check(plan.text);
+  const registered = await post('profile-token', {
+    confirmation: confirmation(plan.text),
+    dedicated: 'yes',
+    nativeRead: 'yes',
+    tokenId: 'OtherReader123',
+    tokenSecret: 'OtherReaderSecret123',
+  });
+  assert.equal(registered.status, 303);
+  const draft = {
+    action: 'key_save',
+    create: { label: 'Writer', mode: 'writer' },
+    credential: writerKey,
+    dedicated: true,
+    ceiling: [{ book: 3 }],
+  };
+  const writerResult = await api(draft);
+  assert.equal(writerResult.status, 200);
+  const p = writerResult.body.profile;
+  assert.equal(p.account, undefined);
+  assert.equal(p.accountId, undefined);
+  assert.equal(p.connection.connected, true);
+  assert.equal(
+    (
+      await api({
+        ...draft,
+        create: { label: 'More', mode: 'reader' },
+        nativeRead: true,
+        ceiling: [],
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await api({
+        action: 'key_preview',
+        intent: 'assign',
+        profile: p.id,
+        revision: p.revision,
+        members: [subject, 'second'],
+      })
+    ).status,
+    403,
+  );
+  const screen = (await f.http().get('/setup/machines').set('Host', f.host).set('Cookie', session))
+    .text;
+  assert.match(screen, /Ikke oppgitt/);
+  assert(!screen.includes(writerKey.tokenSecret));
+});
+test('partial account metadata still enforces duplicates and survives rotation without resubmission', async (t) => {
+  const { api, post } = await accessSetup(t, true);
+  const draft = {
+    action: 'key_save',
+    create: { label: 'Name', mode: 'reader' },
+    credential: bobKey,
+    dedicated: true,
+    nativeRead: true,
+  };
+  for (const accountId of [0, -1, 1.5, 'junk'])
+    assert.equal((await api({ ...draft, accountId })).status, 400);
+  const first = await api({ ...draft, account: 'Test Name' });
+  assert.equal(first.status, 200);
+  const other = { ...draft, credential: writerKey };
+  assert.equal((await api({ ...other, account: ' test NAME ' })).status, 409);
+  const second = await api({ ...other, accountId: 93 });
+  assert.equal(second.status, 200);
+  assert.equal(
+    (
+      await api({
+        ...draft,
+        accountId: 93,
+        credential: { tokenId: 'ThirdMockId123', tokenSecret: 'ThirdSecret123' },
+      })
+    ).status,
+    409,
+  );
+  for (const p of [first.body.profile, second.body.profile]) {
+    const plan = (
+      await api({ action: 'key_preview', intent: 'rotate', profile: p.id, revision: p.revision })
+    ).body.preview;
+    const swap = {
+      confirmation: plan.confirmation,
+      account: '',
+      accountId: '',
+      nativeRead: 'yes',
+      dedicated: 'yes',
+      tokenId: p.accountId ? 'ReplaceId123' : 'ReplaceName123',
+      tokenSecret: 'RotatedMockSecret123',
+    };
+    if (p.accountId)
+      assert.equal((await post('profile-token', { ...swap, accountId: 94 })).status, 409);
+    assert.equal((await post('profile-token', swap)).status, 303);
+    const updated = (await api({ action: 'list', profile: p.id })).body.profiles[0];
+    assert.equal(updated.account, p.account);
+    assert.equal(updated.accountId, p.accountId);
+  }
+});

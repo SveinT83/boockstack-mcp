@@ -93,9 +93,11 @@ dedicated credentials, including managers, stay in their original namespace.
 They cannot be selected for automatic migration.
 
 1. Choose **Registrer ny nøkkel**. Enter a friendly name, choose read only
-   or read and write, and supply the existing BookStack token. Check its
-   account name, numeric user ID and privileges in BookStack. The API check
-   verifies version and token validity only. Registration assigns no workers.
+   or read and write, and supply the existing BookStack token. Both account
+   name and numeric user ID are optional. Supplied values are checked against
+   other registered profiles. Leaving a field blank during rotation preserves
+   its previous value. Verify owner and privileges in BookStack. The API checks
+   version and token validity only. Registration assigns no workers.
 2. Grant Access System API on a dedicated account. Readers may share a key.
    Each writer requires a unique native account. Limit content rights to the
    approved area. Exclude global Viewer, moving, deleting, administration and
@@ -131,7 +133,7 @@ use fictitious subjects and revisions. Refresh the list before each change.
 - `{"action":"key_preview","intent":"assign","profile":"agent-leser","revision":3,"members":["worker-one","worker-two"]}` previews replacement of the entire selection. Check added, removed, affected and final members. An empty array unassigns everyone.
 - `machine_keys_preview` accepts subject, revision and registryRevision from the listed worker and keys containing the entire desired set of profile IDs. An empty array clears all registry assignments for that worker. The confirmation saves all changes in one transaction.
 - `key_apply` takes only the confirmation reference from preview. It expires after ten minutes, belongs to the initiating actor, and commits once against the same revision. Stale changes fail atomically.
-- Human administrators use key_preview with intent register, rotate or remove and no members. Removal uses key_apply. Registration and rotation use the protected form or personal HTTPS API only. POST action key_save with confirmation, account, numeric accountId, ceiling, dedicated set to true and credential containing tokenId and tokenSecret. For a new key, replace confirmation with create containing label and mode. Supply optional expiresOn as YYYY-MM-DD. A human administrator may set nativeRead for a reader or nativeWrite for a writer with an empty ceiling. The profile action accepts expiresOn for human administrators, with null to remove this local cutoff. Never send credential values through MCP, logs, chat or shell arguments.
+- Human administrators use key_preview with intent register, rotate or remove and no members. Removal uses key_apply. Registration and rotation use the protected form or personal HTTPS API only. POST action key_save with confirmation, optional account and optional numeric accountId, ceiling, dedicated set to true and credential containing tokenId and tokenSecret. For a new key, replace confirmation with create containing label and mode. Supply optional expiresOn as YYYY-MM-DD. A human administrator may set nativeRead for a reader or nativeWrite for a writer with an empty ceiling. The profile action accepts expiresOn for human administrators, with null to remove this local cutoff. Never send credential values through MCP, logs, chat or shell arguments.
 
 ## Dedicated accounts and earlier bindings
 
