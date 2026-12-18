@@ -1,37 +1,49 @@
-"""Adapter for LiteLLM 1.103.2, called at MCP client creation (list and call)."""
+"""Signed BookStack machine requests from the authenticated LiteLLM principal."""
+
+BOOKSTACK_READER_TOOLS = {
+    "bookstack_connection_status",
+    "bookstack_search",
+    "bookstack_browse",
+    "bookstack_read",
+}
 
 
-async def bookstack_authorization(auth, server, settings):
+def bookstack_machine_route(auth, server, settings):
+    import re
+
+    uid = getattr(auth, "user_id", None)
+    return (
+        server.server_id == settings["server_id"]
+        and isinstance(uid, str)
+        and re.fullmatch(r"pc-td-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", uid) is not None
+    )
+
+
+async def bookstack_binding_digest(auth, server, settings):
     import hashlib
     import re
-    import time
-    import uuid
     from datetime import datetime, timezone
-    from pathlib import Path
 
-    import jwt
     from fastapi import HTTPException
     from litellm.proxy.proxy_server import prisma_client
 
     denied = HTTPException(403, "BookStack machine identity required")
-    uid = getattr(auth, "user_id", None)
+    if not bookstack_machine_route(auth, server, settings):
+        raise denied
+    uid = auth.user_id
     key = getattr(auth, "api_key", None)
     if (
-        not isinstance(uid, str)
-        or not re.fullmatch(r"pc-td-[a-f0-9-]{36}", uid)
-        or not isinstance(key, str)
-        or server.server_id != settings["server_id"]
-        or server.url != settings["audience"]
-        or server.static_headers
-        or server.authentication_token
-        or server.auth_type != "authorization"
+        not isinstance(key, str)
+        or server.url != settings["audience"].removesuffix("/machine")
+        or server.allow_all_keys
+        or server.auth_type != "oauth2"
         or prisma_client is None
     ):
         raise denied
     digest = hashlib.sha256(key.encode()).hexdigest() if key.startswith("sk-") else key
     if not re.fullmatch("[a-f0-9]{64}", digest):
         raise denied
-    # Re-read the authoritative record even on a gateway auth cache hit.
+    # Verify the live key even when gateway admission used a cached key record.
     db = prisma_client.db
     binding = await db.litellm_verificationtoken.find_unique(where={"token": digest})
     if (
@@ -39,7 +51,10 @@ async def bookstack_authorization(auth, server, settings):
         or binding.blocked
         or binding.user_id != uid
         or not binding.object_permission_id
-        or (binding.expires is not None and binding.expires <= datetime.now(timezone.utc))
+        or binding.expires is None
+        or binding.expires <= datetime.now(timezone.utc)
+        or (binding.metadata or {}).get("purpose") != "bookstack-machine"
+        or set(binding.allowed_routes or []) != {"/mcp"}
     ):
         raise denied
     grant = await db.litellm_objectpermissiontable.find_unique(
@@ -50,15 +65,32 @@ async def bookstack_authorization(auth, server, settings):
         user is None
         or getattr(user, "blocked", False)
         or grant is None
-        or server.server_id not in (grant.mcp_servers or [])
+        or grant.mcp_servers != [server.server_id]
+        or grant.mcp_access_groups
+        or (getattr(grant, "mcp_toolsets", None) or [])
     ):
         raise denied
+    permissions = grant.mcp_tool_permissions or {}
+    tools = set(permissions.get(server.server_id) or [])
+    if set(permissions) != {server.server_id} or not tools or not tools <= BOOKSTACK_READER_TOOLS:
+        raise denied
+    return digest
+
+
+async def bookstack_authorization(auth, server, settings):
+    import time
+    import uuid
+    from pathlib import Path
+
+    import jwt
+
+    digest = await bookstack_binding_digest(auth, server, settings)
     now = int(time.time())
     claims = {
         "iss": settings["issuer"],
         "aud": settings["audience"],
         "server": server.server_id,
-        "sub": uid,
+        "sub": auth.user_id,
         "key_hash": digest,
         "iat": now,
         "exp": now + 30,

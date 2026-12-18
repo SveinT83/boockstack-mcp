@@ -62,23 +62,29 @@ scope enforcement for old keys until migration.
 
 ## LiteLLM integration
 
-Use one registered HTTPS server with auth type `authorization`, no static
-credentials and a separate virtual key and object permission per agent.
-In LiteLLM 1.103.2, run `python3 gateway/patch.py SOURCE SETTINGS CANDIDATE`
-against the installed mcp_server_manager.py. Review the resulting diff, test the
-candidate in the gateway image, keep an exact backup and load the candidate at
-the same path. SETTINGS contains only issuer, audience (full machine endpoint),
-server_id and signing_file (absolute private Ed25519 PEM path inside LiteLLM).
-The private key stays on the gateway. Pin the public key in machine policy.
-Recheck this integration on every gateway upgrade. It replaces caller overrides
-only on that server. The gateway checks the current key owner, expiry, block
-and server grant before signing a 30-second assertion. MCP requires its exact
-issuer, audience, server ID, registered subject and key fingerprint. Do not
-expose the assertion to the calling model or put it in logs.
+Use the existing HTTPS BookStack registration with personal OAuth authorization
+code on `/mcp`. Every machine uses an individually scoped virtual key. Machine
+egress goes to `/mcp/machine` on the same service. The gateway selects this
+endpoint for a verified machine key associated with the registered BookStack
+machine identity.
 
-Restrict worker tools to status, search, browse, read and the two page operations.
-The gateway can further restrict this list. Managers also need the two management
-tools. Clients must use their own LiteLLM key and the selected MCP alias.
+In LiteLLM 1.103.2, run `python3 gateway/patch.py SOURCE SETTINGS CANDIDATE`
+against the unpatched version of the installed mcp_server_manager.py. Review the
+diff, test the candidate in the gateway image, and back up the current deployment
+before replacing the mounted gateway module. SETTINGS contains issuer, audience
+(the full machine endpoint), server_id (the existing BookStack registration),
+and signing_file (the private Ed25519 key inside LiteLLM). Pin the matching
+public key and the same server ID in machine policy. Keep the private signing key
+on the gateway and recheck the integration after gateway upgrades.
+
+The machine key uses metadata purpose `bookstack-machine`, route `/mcp`, and
+explicit tool permissions limited to connection status, search, browse or read
+on that single registration. Use a key with an expiry. The gateway checks current
+key ownership, expiry, block state and exact grants before signing a 30-second
+assertion. The MCP checks issuer, audience, server ID, machine subject and
+fingerprint and enforces the assigned BookStack profile. Keep assertions out
+of model context and logs. This combined gateway integration covers readers.
+The agent uses its own LiteLLM key and the BookStack alias.
 A registered worker awaiting its first binding can discover tools and retrieve
 pending status. Requests for documents fail before accessing native credentials.
 A direct PaperClip connection using a server-wide credential does not satisfy
