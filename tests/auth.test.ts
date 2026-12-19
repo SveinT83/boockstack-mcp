@@ -133,3 +133,38 @@ test('shared LiteLLM client needs service-specific roles in addition to scopes',
   const write = { azp, scope, resource_access: grants('litellm-read', 'litellm-write') };
   assert.ok((await verifier.verify(await signed(write))).scopes.includes('bookstack:write'));
 });
+
+test('BookStack token exchange accepts only the dedicated read grant and exact target', async () => {
+  const azp = 'td-bookstack-obo';
+  const grants = (...roles: string[]) => ({ 'bookstack-mcp-api': { roles } });
+  const read = { azp, scope: 'openid bookstack:read', resource_access: grants('litellm-read') };
+  const verify = async (overrides: Record<string, unknown>) =>
+    verifier.verify(await signed({ ...read, ...overrides }));
+  assert.deepEqual((await verify({})).scopes, ['openid', 'bookstack:read']);
+  const full = await verify({ client_id: azp, scope: 'openid basic acr bookstack:read' });
+  assert.equal(full.subject, 'alice');
+  assert.equal(full.machine, undefined);
+  await assert.rejects(verify({ aud: 'another-api' }), { code: 'MCP_LOGIN_REQUIRED' });
+  for (const claims of [
+    { client_id: 'bookstack-mcp-chatgpt' },
+    { client_id: 'litellm-internal-mcp' },
+    { client_id: azp, azp: undefined },
+    { client_id: azp, azp: 'litellm-internal-mcp' },
+    { client_id: azp, azp: 'bookstack-mcp-chatgpt' },
+    { aud: [resource(config), 'another-api'] },
+    { scope: 'openid bookstack:read mail.mcp' },
+    { scope: 'bookstack:read' },
+    { scope: 'openid' },
+    { resource_access: undefined },
+    { resource_access: { other: { roles: ['litellm-read'] } } },
+    { resource_access: grants('litellm-write') },
+    { resource_access: grants('litellm-read', 'litellm-write') },
+    { scope: 'openid bookstack:read bookstack:write' },
+    {
+      scope: 'openid bookstack:read bookstack:write',
+      resource_access: grants('litellm-read', 'litellm-write'),
+    },
+  ]) {
+    await assert.rejects(verify(claims), { code: 'MCP_SCOPE_REQUIRED' });
+  }
+});

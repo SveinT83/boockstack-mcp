@@ -62,9 +62,12 @@ export class TokenVerifier {
           'Innloggingen mangler nødvendig BookStack-scope.',
           403,
         );
-      // The shared OAuth client never grants BookStack access on its own.
-      const gateway = 'litellm-internal-mcp';
-      if (payload.azp === gateway || payload.client_id === gateway) {
+      // Match either claim so a conflicting client cannot skip gateway checks.
+      const readOnlyClient = 'td-bookstack-obo';
+      const gateway = ['litellm-internal-mcp', readOnlyClient].find(
+        (client) => payload.azp === client || payload.client_id === client,
+      );
+      if (gateway) {
         const access = payload.resource_access as Record<string, { roles?: unknown }> | undefined;
         const roles = access?.['bookstack-mcp-api']?.roles;
         if (
@@ -76,6 +79,8 @@ export class TokenVerifier {
           (payload.client_id !== undefined && payload.client_id !== gateway) ||
           !Array.isArray(roles) ||
           !roles.includes('litellm-read') ||
+          (gateway === readOnlyClient &&
+            (scopes.includes(WRITE_SCOPE) || roles.some((role) => role !== 'litellm-read'))) ||
           (scopes.includes(WRITE_SCOPE) && !roles.includes('litellm-write'))
         )
           throw new AppError('MCP_SCOPE_REQUIRED', 'Mangler BookStack-rolle for LiteLLM.', 403);

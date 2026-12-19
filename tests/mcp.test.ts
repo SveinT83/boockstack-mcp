@@ -109,6 +109,64 @@ test('concurrent calls use each validated users own key and no content cache', a
     await f.close();
   }
 });
+test('delegated reads reuse the direct personal key and honor native denial on the same page', async () => {
+  const claims = {
+    azp: 'td-bookstack-obo',
+    scope: 'openid bookstack:read',
+    resource_access: { 'bookstack-mcp-api': { roles: ['litellm-read'] } },
+  };
+  const calls: string[] = [];
+  const f = fixture(async (url, init) => {
+    assert.equal(new URL(String(url)).pathname, '/api/pages/17');
+    assert.equal(init?.method, 'GET');
+    const auth = new Headers(init?.headers).get('authorization');
+    if (auth === `Token ${aliceKey.tokenId}:${aliceKey.tokenSecret}`) {
+      calls.push('alice');
+      return Response.json({ id: 17, markdown: 'private-page-text' });
+    }
+    if (auth === `Token ${bobKey.tokenId}:${bobKey.tokenSecret}`) {
+      calls.push('bob');
+      return Response.json({ error: { message: 'private-denial-detail' } }, { status: 403 });
+    }
+    throw new Error('Unexpected credential');
+  });
+  try {
+    f.store.save(alice, aliceKey, 'v26.09.2');
+    f.store.save(bob, bobKey, 'v26.09.2');
+    const direct = await token('alice', { azp: 'bookstack-mcp-chatgpt' });
+    const delegated = await token('alice', claims);
+    const restricted = await token('bob', claims);
+    const catalog = decoded(await f.mcp('tools/list', {}, delegated));
+    assert(catalog.result.tools.some((t: { name: string }) => t.name === 'bookstack_read'));
+    const read = async (jwt: string) => {
+      const response = await f.call('bookstack_read', { kind: 'pages', id: 17 }, jwt);
+      const result = decoded(response).result;
+      const body = JSON.parse(result.content[0].text);
+      assert.equal(body.correlationId, response.headers['x-correlation-id']);
+      return { result, body };
+    };
+    for (const jwt of [direct, delegated]) {
+      assert.equal((await read(jwt)).body.data.markdown, 'private-page-text');
+    }
+    const denied = await read(restricted);
+    assert.equal(denied.result.isError, true);
+    assert.equal(denied.body.code, 'BOOKSTACK_PERMISSION_DENIED');
+    assert.equal(denied.body.data, undefined);
+    assert.doesNotMatch(
+      JSON.stringify([denied.result, f.records]),
+      /private-page-text|private-denial-detail/,
+    );
+    const log = f.records.filter((r) => r.event === 'tool');
+    assert.ok(log[0]?.actor);
+    assert.equal(log[0].actor, log[1]?.actor);
+    assert.notEqual(log[0].actor, log[2]?.actor);
+    assert.equal(log[2]?.upstreamStatus, 403);
+    assert.equal((await read(await token('unbound', claims))).body.code, 'BOOKSTACK_KEY_MISSING');
+    assert.deepEqual(calls, ['alice', 'alice', 'bob']);
+  } finally {
+    await f.close();
+  }
+});
 test('subject, userId, token and URL tool arguments cannot switch identity or target', async () => {
   let calls = 0;
   const f = fixture(async () => {
