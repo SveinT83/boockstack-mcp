@@ -74,3 +74,20 @@ requires litellm-write. Native user permissions still apply. Verify that an
 unassigned user, another audience and read-only users requesting write fail.
 Keep the web, direct and machine paths independent. Disable gateway issuance
 before rolling back the verifier and wait for outstanding access tokens to expire.
+
+### Renewable personal connections
+
+Deploy the verifier before requesting `offline_access` on the existing BookStack
+registration. Keep the current scopes, client ID, upstream resource and
+authorization-code flow. Only `litellm-internal-mcp` may include this additional
+scope on the gateway route. An offline or refresh token is never an MCP bearer.
+Keep the dedicated `td-bookstack-obo` exchange limited to read access.
+
+Check [Keycloak offline sessions](https://www.keycloak.org/docs/latest/server_admin/#_offline-access)
+for the effective user role, optional scope, refresh support, idle timeout of
+at least 2,592,000 seconds and any shorter maximum. Avoid changing realm defaults.
+An offline grant can outlive browser logout. Revoke it explicitly in Keycloak
+when removing access. Each affected person authorizes the new scope once.
+Verify actual offline issuance, rotation after access expiry and a permitted
+read after SSO expiry. The access expiry shown in My Connections is insufficient
+to establish whether a grant can be renewed. Never retry a write to test this.

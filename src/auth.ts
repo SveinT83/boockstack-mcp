@@ -73,7 +73,11 @@ export class TokenVerifier {
         if (
           payload.azp !== gateway ||
           !scopes.includes('openid') ||
-          scopes.some((s) => !['openid', 'basic', 'acr', READ_SCOPE, WRITE_SCOPE].includes(s)) ||
+          scopes.some(
+            (s) =>
+              !['openid', 'basic', 'acr', READ_SCOPE, WRITE_SCOPE].includes(s) &&
+              !(gateway === 'litellm-internal-mcp' && s === 'offline_access'),
+          ) ||
           (Array.isArray(payload.aud) &&
             payload.aud.some((aud) => aud !== resource(this.config))) ||
           (payload.client_id !== undefined && payload.client_id !== gateway) ||

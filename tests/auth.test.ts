@@ -134,6 +134,34 @@ test('shared LiteLLM client needs service-specific roles in addition to scopes',
   assert.ok((await verifier.verify(await signed(write))).scopes.includes('bookstack:write'));
 });
 
+test('LiteLLM offline access permits renewal without granting BookStack privileges', async () => {
+  const verify = async (overrides: Record<string, unknown>) =>
+    verifier.verify(
+      await signed({
+        azp: 'litellm-internal-mcp',
+        scope: 'openid bookstack:read offline_access',
+        resource_access: { 'bookstack-mcp-api': { roles: ['litellm-read'] } },
+        ...overrides,
+      }),
+    );
+  const principal = await verify({});
+  assert.equal(principal.subject, alice.subject);
+  assert.equal(principal.scopes.includes('bookstack:write'), false);
+  for (const claims of [
+    { typ: 'Offline' },
+    { typ: 'Refresh' },
+    { exp: 1 },
+    { aud: [resource(config), 'account'] },
+    { resource_access: undefined },
+    { scope: 'openid offline_access' },
+    { scope: 'openid bookstack:read offline_access bookstack:write' },
+    { scope: 'openid bookstack:read offline_access mail.mcp' },
+    { azp: 'td-bookstack-obo' },
+  ]) {
+    await assert.rejects(verify(claims));
+  }
+});
+
 test('BookStack token exchange accepts only the dedicated read grant and exact target', async () => {
   const azp = 'td-bookstack-obo';
   const grants = (...roles: string[]) => ({ 'bookstack-mcp-api': { roles } });
